@@ -647,7 +647,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onSetSpeed: _setPlaybackSpeed,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
-                        onDownload: () => _downloadCurrentVideo(state.duration),
+                        onDownload: () => _downloadCurrentVideo(Duration.zero),
                       );
               },
             )
