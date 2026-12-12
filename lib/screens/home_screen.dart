@@ -134,6 +134,9 @@ class _HomeScreenState extends State<HomeScreen> {
       // 刷新收藏夹组件
       await FavoritesGrid.refreshFavorites();
 
+      // 刷新首页精选推荐
+      await HomeFeaturedSection.refresh();
+
       // 刷新热门电影组件
       await HotMoviesSection.refreshHotMovies();
 
