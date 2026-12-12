@@ -16,6 +16,7 @@ class MobilePlayerControls extends StatefulWidget {
   final Function(bool) onFullscreenChange;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onPause;
+  final VoidCallback? onDownload;
   final String videoUrl;
   final bool isLastEpisode;
   final bool isLoadingVideo;
@@ -40,6 +41,7 @@ class MobilePlayerControls extends StatefulWidget {
     required this.onFullscreenChange,
     this.onNextEpisode,
     this.onPause,
+    this.onDownload,
     required this.videoUrl,
     this.isLastEpisode = false,
     this.isLoadingVideo = false,
@@ -885,6 +887,22 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                       padding: EdgeInsets.only(right: _isFullscreen ? 22 : 10),
                       child: Icon(
                         Icons.speed,
+                        color: Colors.white,
+                        size: _isFullscreen ? 22 : 20,
+                      ),
+                    ),
+                  ),
+                if (Platform.isAndroid && widget.onDownload != null)
+                  GestureDetector(
+                    onTap: () {
+                      _onUserInteraction();
+                      widget.onDownload?.call();
+                    },
+                    behavior: HitTestBehavior.opaque,
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(
+                        Icons.download,
                         color: Colors.white,
                         size: _isFullscreen ? 22 : 20,
                       ),
