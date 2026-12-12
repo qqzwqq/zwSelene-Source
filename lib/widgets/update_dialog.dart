@@ -348,7 +348,6 @@ class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
   int _received = 0;
   int _total = 0;
   String? _error;
-  bool _finished = false;
 
   @override
   void initState() {
@@ -369,7 +368,6 @@ class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
         },
       );
       if (!mounted) return;
-      setState(() => _finished = true);
       Navigator.of(context).pop();
       await VersionService.openDownloadedFile(path);
     } catch (e) {
