@@ -14,9 +14,11 @@ class VideoDownloadService {
     required Duration duration,
     Map<String, String>? headers,
     void Function(double progress)? onProgress,
+    void Function(String status)? onStatus,
   }) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme ||
+    if (uri == null ||
+        !uri.hasScheme ||
         (uri.scheme != 'http' && uri.scheme != 'https')) {
       throw const FormatException('视频地址不是有效的 HTTP/HTTPS 地址');
     }
@@ -30,53 +32,79 @@ class VideoDownloadService {
     final safeTitle = _safeFileName(title);
     final safeEpisode = _safeFileName(episode);
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final output = File('${directory.path}/${safeTitle}_${safeEpisode}_$timestamp.mp4');
+    final output = File(
+      '${directory.path}/${safeTitle}_${safeEpisode}_$timestamp.mp4',
+    );
 
     final command = StringBuffer()
       ..write('-y ')
-      ..write('-protocol_whitelist "file,http,https,tcp,tls,crypto,data" ');
+      ..write('-protocol_whitelist "file,http,https,tcp,tls,crypto,data" ')
+      ..write('-rw_timeout 15000000 ');
     if (headers != null && headers.isNotEmpty) {
       final headerBlock = headers.entries
-          .map((entry) => '${entry.key}: ${entry.value}\\r\\n')
+          .map((entry) => '${entry.key}: ${entry.value}\r\n')
           .join();
-      command
-        ..write('-headers "${_escapeDoubleQuotes(headerBlock)}" ');
+      command.write('-headers "${_escapeDoubleQuotes(headerBlock)}" ');
     }
     command
       ..write('-allowed_extensions ALL ')
       ..write('-i "${_escapeDoubleQuotes(url)}" ')
       ..write('-map 0:v:0? -map 0:a? ')
       ..write('-c copy -movflags +faststart -f mp4 ')
-      ..write('"${_escapeDoubleQuotes(output.path)}"');
+      ..write('" ${_escapeDoubleQuotes(output.path)}"');
 
     final completer = Completer<String>();
-    await FFmpegKit.executeAsync(
+    onStatus?.call('正在连接视频源...');
+    final session = await FFmpegKit.executeAsync(
       command.toString(),
       (session) async {
         final returnCode = await session.getReturnCode();
         if (ReturnCode.isSuccess(returnCode)) {
           if (await output.exists() && await output.length() > 0) {
             onProgress?.call(1);
-            if (!completer.isCompleted) completer.complete(output.path);
+            onStatus?.call('MP4 封装完成');
+            if (!completer.isCompleted) {
+              completer.complete(output.path);
+            }
           } else if (!completer.isCompleted) {
             completer.completeError(StateError('下载结束但 MP4 文件为空'));
           }
         } else if (!completer.isCompleted) {
           final logs = await session.getLogs();
-          final details = logs
+          final diagnostic = logs
               .map((log) => log.getMessage())
               .where((message) => message.trim().isNotEmpty)
-              .toList();
-          final diagnostic = details.isEmpty ? '' : details.last;
-          completer.completeError(
-            StateError(diagnostic.contains('403') || diagnostic.contains('401')
-                ? '视频源拒绝下载（HTTP 401/403），可能存在防盗链或登录限制'
-                : '视频源无法转换为 MP4，可能是地址过期、格式不支持或 DRM 加密'),
-          );
+              .join('\n');
+          debugPrint('Video download FFmpeg failed: $diagnostic');
+          final lower = diagnostic.toLowerCase();
+          final message = lower.contains('403') || lower.contains('401')
+              ? '视频源拒绝下载（HTTP 401/403），可能存在防盗链或登录限制'
+              : lower.contains('timed out') || lower.contains('timeout')
+                  ? '连接视频源超时，请更换线路后重试'
+                  : '视频源无法转换为 MP4，可能是地址过期、格式不支持或 DRM 加密';
+          completer.completeError(StateError(message));
         }
       },
-      null,
+      (log) {
+        final message = log.getMessage().trim();
+        if (message.isEmpty) return;
+        final lower = message.toLowerCase();
+        if (lower.contains('opening') || lower.contains('http')) {
+          onStatus?.call('正在连接视频源...');
+        } else if (lower.contains('input #') ||
+            lower.contains('stream #') ||
+            lower.contains('duration:')) {
+          onStatus?.call('已连接，正在读取视频信息...');
+        } else if (lower.contains('frame=') ||
+            lower.contains('size=') ||
+            lower.contains('muxing')) {
+          onStatus?.call('正在下载并封装 MP4...');
+        } else if (lower.contains('error') || lower.contains('failed')) {
+          onStatus?.call('视频源处理遇到问题，正在确认结果...');
+        }
+      },
       (statistics) {
+        onStatus?.call('正在下载并封装 MP4...');
         if (duration > Duration.zero) {
           final elapsed = statistics.getTime().toDouble();
           final value = (elapsed / duration.inMilliseconds)
@@ -88,7 +116,14 @@ class VideoDownloadService {
     );
 
     try {
-      return await completer.future;
+      return await completer.future.timeout(
+        const Duration(minutes: 10),
+        onTimeout: () {
+          final sessionId = session.getSessionId();
+          FFmpegKit.cancel(sessionId);
+          throw TimeoutException('下载超过 10 分钟仍未完成，请更换视频线路重试');
+        },
+      );
     } catch (_) {
       if (await output.exists()) {
         await output.delete();
@@ -100,11 +135,13 @@ class VideoDownloadService {
   static String _safeFileName(String value) {
     final cleaned = value
         .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
-        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'\\s+'), ' ')
         .trim();
-    return cleaned.isEmpty ? 'Selene' : cleaned.substring(0, cleaned.length > 80 ? 80 : cleaned.length);
+    return cleaned.isEmpty
+        ? 'Selene'
+        : cleaned.substring(0, cleaned.length > 80 ? 80 : cleaned.length);
   }
 
   static String _escapeDoubleQuotes(String value) =>
-      value.replaceAll('"', r'\"');
+      value.replaceAll('"', r'\\"');
 }
