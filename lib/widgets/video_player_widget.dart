@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
+import 'package:gal/gal.dart';
+import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
+import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
 import 'video_player_surface.dart';
@@ -470,6 +473,123 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     super.dispose();
   }
 
+  Future<void> _downloadCurrentVideo(Duration duration) async {
+    final url = _currentUrl?.trim() ?? '';
+    if (url.isEmpty || widget.live) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('当前视频暂不支持下载')),
+      );
+      return;
+    }
+    if (!Platform.isAndroid) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('视频下载目前仅支持 Android')),
+      );
+      return;
+    }
+
+    final progress = ValueNotifier<double>(0);
+    final status = ValueNotifier<String>('正在连接视频源...');
+    final dialogFuture = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF202020),
+        title: const Text('下载 MP4 视频', style: TextStyle(color: Colors.white)),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: duration > Duration.zero ? value : null,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+              const SizedBox(height: 14),
+              ValueListenableBuilder<String>(
+                valueListenable: status,
+                builder: (context, value, _) => Text(
+                  value,
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ),
+              const SizedBox(height: 6),
+              ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (context, value, _) => Text(
+                  duration > Duration.zero ? '${(value * 100).round()}%' : '正在处理...',
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    var dialogClosed = false;
+    void closeDialog() {
+      if (!dialogClosed && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogClosed = true;
+      }
+    }
+
+    try {
+      final episode = widget.currentEpisodeIndex == null
+          ? '视频'
+          : '第${widget.currentEpisodeIndex! + 1}集';
+      final outputPath = await VideoDownloadService.download(
+        url: url,
+        title: widget.videoTitle ?? 'Selene视频',
+        episode: episode,
+        headers: _currentHeaders,
+        duration: duration,
+        onProgress: (value) {
+          progress.value = value;
+          status.value = '正在下载并封装 MP4...';
+        },
+      );
+
+      status.value = '下载完成，正在保存到相册...';
+      if (!await Gal.hasAccess(toAlbum: true)) {
+        await Gal.requestAccess(toAlbum: true);
+      }
+      await Gal.putVideo(outputPath, album: 'Selene');
+
+      final outputFile = File(outputPath);
+      if (await outputFile.exists()) {
+        await outputFile.delete();
+      }
+      closeDialog();
+      await dialogFuture;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('$episode 已保存到相册「Selene」')),
+        );
+      }
+    } catch (error) {
+      closeDialog();
+      await dialogFuture;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text('视频下载失败：$error'),
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      progress.dispose();
+      status.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -524,6 +644,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onSetSpeed: _setPlaybackSpeed,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
+                        onDownload: () => _downloadCurrentVideo(state.duration),
                       );
               },
             )
