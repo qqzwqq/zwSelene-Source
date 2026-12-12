@@ -124,8 +124,6 @@ class _HotMoviesSectionState extends State<HotMoviesSection> {
       hasError: _hasError,
       onRetry: _loadHotMovies,
       cardCount: 2.75,
-    ),
-      ],
     );
   }
 }
