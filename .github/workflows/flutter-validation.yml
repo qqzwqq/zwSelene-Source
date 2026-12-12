@@ -32,3 +32,12 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
       - name: Build Android debug APK
         run: flutter build apk --debug --no-pub
+      - name: Build Android release APKs
+        run: flutter build apk --release --split-per-abi --no-pub
+      - name: Upload test APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selene-Android-Test-APKs
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+          retention-days: 14
