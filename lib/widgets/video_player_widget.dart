@@ -487,6 +487,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       return;
     }
 
+    final downloadDuration = duration > Duration.zero
+        ? duration
+        : (_player?.state.duration ?? Duration.zero);
     final progress = ValueNotifier<double>(0);
     final status = ValueNotifier<String>('正在连接视频源...');
     String? downloadedFilePath;
@@ -505,7 +508,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
               ValueListenableBuilder<double>(
                 valueListenable: progress,
                 builder: (context, value, _) => LinearProgressIndicator(
-                  value: duration > Duration.zero ? value : null,
+                  value: downloadDuration > Duration.zero ? value : null,
                   minHeight: 6,
                   borderRadius: BorderRadius.circular(6),
                 ),
@@ -522,7 +525,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
               ValueListenableBuilder<double>(
                 valueListenable: progress,
                 builder: (context, value, _) => Text(
-                  duration > Duration.zero ? '${(value * 100).round()}%' : '正在处理...',
+                  downloadDuration > Duration.zero ? '${(value * 100).round()}%' : '正在下载并封装...',
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ),
@@ -549,7 +552,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         title: widget.videoTitle ?? 'Selene视频',
         episode: episode,
         headers: _currentHeaders,
-        duration: duration,
+        duration: downloadDuration,
+        onStatus: (value) {
+          status.value = value;
+        },
         onProgress: (value) {
           progress.value = value;
           status.value = '正在下载并封装 MP4...';
@@ -647,7 +653,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onSetSpeed: _setPlaybackSpeed,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
-                        onDownload: () => _downloadCurrentVideo(Duration.zero),
+                        onDownload: () => _downloadCurrentVideo(
+                          _player?.state.duration ?? Duration.zero,
+                        ),
                       );
               },
             )
