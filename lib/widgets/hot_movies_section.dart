@@ -4,7 +4,6 @@ import '../models/play_record.dart';
 import '../models/video_info.dart';
 import '../services/douban_service.dart';
 import 'recommendation_section.dart';
-import 'home_hero_section.dart';
 import 'video_menu_bottom_sheet.dart';
 
 /// 热门电影组件
@@ -97,30 +96,7 @@ class _HotMoviesSectionState extends State<HotMoviesSection> {
   @override
   Widget build(BuildContext context) {
     final videos = _convertToVideoInfos();
-    return Column(
-      children: [
-        if (!_isLoading && videos.isNotEmpty)
-          HomeHeroSection(
-            videos: videos.take(6).toList(),
-            onTap: (videoInfo) {
-              final record = PlayRecord(
-                id: videoInfo.id,
-                source: videoInfo.source,
-                title: videoInfo.title,
-                sourceName: videoInfo.sourceName,
-                year: videoInfo.year,
-                cover: videoInfo.cover,
-                index: videoInfo.index,
-                totalEpisodes: videoInfo.totalEpisodes,
-                playTime: videoInfo.playTime,
-                totalTime: videoInfo.totalTime,
-                saveTime: videoInfo.saveTime,
-                searchTitle: videoInfo.searchTitle,
-              );
-              widget.onMovieTap?.call(record);
-            },
-          ),
-        RecommendationSection(
+    return RecommendationSection(
       title: '热门电影',
       moreText: '查看更多 >',
       onMoreTap: widget.onMoreTap,
