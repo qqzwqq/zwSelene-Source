@@ -5,7 +5,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
 import 'package:gal/gal.dart';
-import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -490,6 +489,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     final progress = ValueNotifier<double>(0);
     final status = ValueNotifier<String>('正在连接视频源...');
+    String? downloadedFilePath;
     final dialogFuture = showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -556,6 +556,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         },
       );
 
+      downloadedFilePath = outputPath;
       status.value = '下载完成，正在保存到相册...';
       if (!await Gal.hasAccess(toAlbum: true)) {
         await Gal.requestAccess(toAlbum: true);
@@ -579,7 +580,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
-            content: Text('视频下载失败：$error'),
+            content: Text(downloadedFilePath == null
+                ? '视频下载失败：$error'
+                : '保存到相册失败：$error\nMP4 文件仍保存在：$downloadedFilePath'),
             duration: const Duration(seconds: 5),
           ),
         );
