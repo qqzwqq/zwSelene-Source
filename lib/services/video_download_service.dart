@@ -51,7 +51,7 @@ class VideoDownloadService {
       ..write('-i "${_escapeDoubleQuotes(url)}" ')
       ..write('-map 0:v:0? -map 0:a? ')
       ..write('-c copy -movflags +faststart -f mp4 ')
-      ..write('" ${_escapeDoubleQuotes(output.path)}"');
+      ..write('"${_escapeDoubleQuotes(output.path)}"');
 
     final completer = Completer<String>();
     onStatus?.call('正在连接视频源...');
@@ -75,7 +75,6 @@ class VideoDownloadService {
               .map((log) => log.getMessage())
               .where((message) => message.trim().isNotEmpty)
               .join('\n');
-          debugPrint('Video download FFmpeg failed: $diagnostic');
           final lower = diagnostic.toLowerCase();
           final message = lower.contains('403') || lower.contains('401')
               ? '视频源拒绝下载（HTTP 401/403），可能存在防盗链或登录限制'
