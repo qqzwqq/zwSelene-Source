@@ -81,11 +81,49 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
     _rotationController.reset();
   }
 
+  int _qualityRank(String value) {
+    final text = value.toLowerCase().replaceAll(' ', '');
+    if (text.contains('4k') || text.contains('2160')) return 6;
+    if (text.contains('2k') || text.contains('1440')) return 5;
+    if (text.contains('1080')) return 4;
+    if (text.contains('720')) return 3;
+    if (text.contains('480')) return 2;
+    if (text.contains('360') || text == 'sd') return 1;
+    return 0;
+  }
+
+  double _speedValue(String value) {
+    final match = RegExp(r'([0-9]+(?:\\.[0-9]+)?)\\s*(MB|KB)\\s*/?s',
+            caseSensitive: false)
+        .firstMatch(value);
+    if (match == null) return -1;
+    final amount = double.tryParse(match.group(1)!) ?? -1;
+    return match.group(2)!.toUpperCase() == 'MB' ? amount * 1024 : amount;
+  }
+
+  List<SearchResult> get _displaySources {
+    final result = List<SearchResult>.of(widget.sources);
+    result.sort((a, b) {
+      final aInfo = widget.sourcesSpeed['${a.source}_${a.id}'];
+      final bInfo = widget.sourcesSpeed['${b.source}_${b.id}'];
+      final quality = _qualityRank(bInfo?.quality ?? '')
+          .compareTo(_qualityRank(aInfo?.quality ?? ''));
+      if (quality != 0) return quality;
+      final speed = _speedValue(bInfo?.loadSpeed ?? '')
+          .compareTo(_speedValue(aInfo?.loadSpeed ?? ''));
+      if (speed != 0) return speed;
+      final aPing = int.tryParse((aInfo?.pingTime ?? '').replaceAll('ms', '')) ?? 999999;
+      final bPing = int.tryParse((bInfo?.pingTime ?? '').replaceAll('ms', '')) ?? 999999;
+      return aPing.compareTo(bPing);
+    });
+    return result;
+  }
+
   void _scrollToCurrentSource() {
     if (!_scrollController.hasClients) return;
 
     // 找到当前源在列表中的索引
-    final currentIndex = widget.sources.indexWhere((source) =>
+    final currentIndex = _displaySources.indexWhere((source) =>
         source.source == widget.currentSource && source.id == widget.currentId);
 
     if (currentIndex == -1) return;
@@ -180,9 +218,9 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
             child: ListView.builder(
               controller: _scrollController,
               padding: const EdgeInsets.all(16),
-              itemCount: widget.sources.length,
+              itemCount: _displaySources.length,
               itemBuilder: (context, index) {
-                final source = widget.sources[index];
+                final source = _displaySources[index];
                 final isCurrent = source.source == widget.currentSource &&
                     source.id == widget.currentId;
                 final speedInfo =
