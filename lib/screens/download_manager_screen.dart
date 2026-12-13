@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'local_download_player_screen.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+
+import 'local_download_player_screen.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
   const DownloadManagerScreen({super.key});
@@ -73,14 +75,70 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _play(_DownloadEntry entry) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => LocalDownloadPlayerScreen(
-          path: entry.file.path,
-          title: entry.name,
+    if (!await entry.file.exists() || await entry.file.length() == 0) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('视频文件不存在或文件为空')),
+        );
+      }
+      await _loadFiles();
+      return;
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text('选择播放器'),
+              subtitle: Text('选择使用 Selene 内置播放器或手机上的其他播放器'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.play_circle_outline),
+              title: const Text('内置播放器'),
+              onTap: () => Navigator.pop(sheetContext, 'internal'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.open_in_new),
+              title: const Text('系统播放器'),
+              onTap: () => Navigator.pop(sheetContext, 'system'),
+            ),
+            const SizedBox(height: 8),
+          ],
         ),
       ),
     );
+
+    if (!mounted || choice == null) return;
+    if (choice == 'internal') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LocalDownloadPlayerScreen(
+            path: entry.file.path,
+            title: entry.name,
+          ),
+        ),
+      );
+    } else if (choice == 'system') {
+      try {
+        final result = await OpenFilex.open(entry.file.path, type: 'video/mp4');
+        if (!mounted) return;
+        if (result.type != ResultType.done) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('无法打开系统播放器：${result.message}')),
+          );
+        }
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('调用系统播放器失败：$error')),
+          );
+        }
+      }
+    }
   }
 
   Future<void> _delete(_DownloadEntry entry) async {
@@ -156,10 +214,20 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                             title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
                             subtitle: Text('${_formatSize(size)} · ${modified.toLocal()}'),
                             onTap: () => _play(entry),
-                            trailing: IconButton(
-                              tooltip: '删除',
-                              icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
-                              onPressed: () => _delete(entry),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: '播放',
+                                  icon: const Icon(Icons.play_circle_outline),
+                                  onPressed: () => _play(entry),
+                                ),
+                                IconButton(
+                                  tooltip: '删除',
+                                  icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
+                                  onPressed: () => _delete(entry),
+                                ),
+                              ],
                             ),
                           );
                         },
@@ -168,4 +236,3 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     );
   }
 }
-
