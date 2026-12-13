@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:io' show File, Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:gal/gal.dart';
 import '../widgets/video_player_surface.dart';
 import '../widgets/video_player_widget.dart';
@@ -55,6 +56,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   late SystemUiOverlayStyle _originalStyle;
   bool _isInitialized = false;
+  bool _keepScreenAwakeRequested = false;
   String? _errorMessage;
   bool _showError = false;
 
@@ -161,6 +163,21 @@ class _PlayerScreenState extends State<PlayerScreen>
     )..repeat();
     // 添加应用生命周期监听器
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  /// 播放页面可见且播放器就绪时保持手机屏幕常亮。
+  /// 应用进入后台、开始投屏或离开页面时释放，避免影响系统正常息屏。
+  Future<void> _setPlaybackScreenAwake(bool enabled) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    _keepScreenAwakeRequested = enabled;
+    try {
+      await WakelockPlus.toggle(
+        enable: enabled &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      );
+    } catch (e) {
+      debugPrint('设置播放屏幕常亮失败: $e');
+    }
   }
 
   /// 设置竖屏方向
@@ -650,6 +667,27 @@ class _PlayerScreenState extends State<PlayerScreen>
       case AppLifecycleState.paused:
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
+        if (_keepScreenAwakeRequested) {
+          WakelockPlus.disable().catchError((Object e) {
+            debugPrint('释放屏幕常亮失败: $e');
+          });
+        }
+        break;
+      case AppLifecycleState.resumed:
+        if (_keepScreenAwakeRequested) {
+          WakelockPlus.enable().catchError((Object e) {
+            debugPrint('恢复屏幕常亮失败: $e');
+          });
+        }
+        break;
+      case AppLifecycleState.hidden:
+        break;
+    }
+
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
         if (DeviceUtils.isPC()) {
           break;
         }
@@ -803,6 +841,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 视频播放器准备就绪时的处理逻辑
     debugPrint('Video player is ready!');
+    _setPlaybackScreenAwake(!_isCasting);
 
     setState(() {
       // 隐藏切换加载蒙版
@@ -1225,6 +1264,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 投屏开始回调
   void _onCastStarted(dynamic device) {
+    _setPlaybackScreenAwake(false);
     // 保存当前播放位置
     final currentPos = _videoPlayerController?.currentPosition;
 
@@ -2941,6 +2981,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    _keepScreenAwakeRequested = false;
+    WakelockPlus.disable().catchError((Object e) {
+      debugPrint('退出播放页释放屏幕常亮失败: $e');
+    });
     // 保存进度
     _saveProgress(force: true, scene: '页面销毁');
     // 移除视频进度监听器
