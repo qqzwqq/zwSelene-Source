@@ -17,6 +17,7 @@ class VideoPlayerWidget extends StatefulWidget {
   final VoidCallback? onBackPressed;
   final Function(VideoPlayerWidgetController)? onControllerCreated;
   final VoidCallback? onReady;
+  final VoidCallback? onPlaybackError;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
@@ -39,6 +40,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onBackPressed,
     this.onControllerCreated,
     this.onReady,
+    this.onPlaybackError,
     this.onNextEpisode,
     this.onVideoCompleted,
     this.onPause,
@@ -334,6 +336,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         if (!_playerDisposed && requestId == _sourceSwitchGeneration) {
           await player.stop();
           if (mounted) setState(() => _isLoadingVideo = false);
+          widget.onPlaybackError?.call();
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             const SnackBar(content: Text('切换视频源超时，请尝试其他线路')),
           );
@@ -343,6 +346,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         debugPrintStack(stackTrace: stackTrace);
         if (mounted && requestId == _sourceSwitchGeneration) {
           setState(() => _isLoadingVideo = false);
+          widget.onPlaybackError?.call();
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             const SnackBar(content: Text('切换视频源失败，请尝试其他线路')),
           );
