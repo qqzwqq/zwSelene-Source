@@ -391,8 +391,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
 
+    final requestDoubanId = videoDoubanID.toString();
     try {
-      final requestDoubanId = videoDoubanID.toString();
       final response = await DoubanService.getDoubanDetails(
         context,
         doubanId: requestDoubanId,
