@@ -1418,9 +1418,41 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     var completed = 0;
     final failures = <String>[];
+    final progress = ValueNotifier<double>(0);
+    final status = ValueNotifier<String>('准备下载...');
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('正在下载'),
+        content: SizedBox(
+          width: 320,
+          child: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (context, value, _) => ValueListenableBuilder<String>(
+              valueListenable: status,
+              builder: (context, message, __) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(message),
+                  const SizedBox(height: 14),
+                  LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0)),
+                  const SizedBox(height: 8),
+                  Text(value <= 0 ? '正在获取视频时长...' : '${(value * 100).toStringAsFixed(1)}%'),
+                  Text('已完成 $completed / ${result.length} 集'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     for (final index in result) {
-      if (!mounted) return;
+      if (!mounted) break;
       final episodeLabel = '第 ${index + 1} 集';
+      progress.value = completed / result.length;
+      status.value = '$episodeLabel：正在连接视频源...';
       try {
         var url = episodes[index];
         final proxy = await UserDataService.getM3u8ProxyUrl();
@@ -1432,21 +1464,35 @@ class _PlayerScreenState extends State<PlayerScreen>
           title: videoTitle,
           episode: episodeLabel,
           duration: Duration.zero,
-          onStatus: (status) => debugPrint('$episodeLabel：$status'),
+          onProgress: (value) {
+            progress.value = ((completed + value) / result.length).clamp(0.0, 1.0);
+          },
+          onStatus: (message) => status.value = '$episodeLabel：$message',
         );
-        if (!await Gal.hasAccess(toAlbum: true)) {
-          await Gal.requestAccess(toAlbum: true);
+        // 文件由下载服务保存在应用的 SeleneDownloads 目录，不依赖相册权限。
+        if (await File(path).exists() && await File(path).length() > 0) {
+          completed++;
+          progress.value = completed / result.length;
+          status.value = '$episodeLabel：已保存';
+        } else {
+          throw StateError('下载文件未成功保存');
         }
-        await Gal.putVideo(path, album: 'Selene');
-        completed++;
       } catch (error) {
         failures.add('$episodeLabel：$error');
+        completed++;
+        progress.value = completed / result.length;
       }
     }
+    if (mounted && Navigator.of(context, rootNavigator: true).canPop()) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    progress.dispose();
+    status.dispose();
     if (!mounted) return;
+    final succeeded = result.length - failures.length;
     final message = failures.isEmpty
-        ? '已完成 $completed 集下载，并保存到相册「Selene」'
-        : '完成 $completed 集，失败 ${failures.length} 集：${failures.take(2).join('；')}';
+        ? '已完成 $succeeded 集下载，可在「下载管理」中播放'
+        : '完成 $succeeded 集，失败 ${failures.length} 集：${failures.take(2).join('；')}';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
     );
