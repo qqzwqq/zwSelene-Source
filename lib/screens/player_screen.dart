@@ -92,6 +92,8 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   // VideoPlayerWidget 的控制器
   VideoPlayerWidgetController? _videoPlayerController;
+  String? _pendingVideoUrl;
+  Duration? _pendingVideoStartAt;
 
   // 收藏状态
   bool _isFavorite = false;
@@ -737,7 +739,15 @@ class _PlayerScreenState extends State<PlayerScreen>
           startAt: startAt,
         );
       } else {
-        await _videoPlayerController?.updateDataSource(
+        final controller = _videoPlayerController;
+        if (controller == null) {
+          // 首次打开页面时播放器控制器可能尚未创建，暂存地址，避免丢失首次播放请求。
+          _pendingVideoUrl = finalUrl;
+          _pendingVideoStartAt = startAt;
+          debugPrint('播放器控制器尚未就绪，已暂存首次播放地址');
+          return;
+        }
+        await controller.updateDataSource(
           finalUrl,
           startAt: startAt,
         );
@@ -1146,6 +1156,17 @@ class _PlayerScreenState extends State<PlayerScreen>
             onBackPressed: _onBackPressed,
             onControllerCreated: (controller) {
               _videoPlayerController = controller;
+              final pendingUrl = _pendingVideoUrl;
+              if (pendingUrl != null) {
+                final pendingStartAt = _pendingVideoStartAt;
+                _pendingVideoUrl = null;
+                _pendingVideoStartAt = null;
+                controller
+                    .updateDataSource(pendingUrl, startAt: pendingStartAt)
+                    .catchError((Object error) {
+                  debugPrint('执行暂存的首次播放请求失败: $error');
+                });
+              }
             },
             onReady: _onVideoPlayerReady,
             onPlaybackError: _onVideoPlayerError,
