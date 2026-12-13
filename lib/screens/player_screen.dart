@@ -1439,7 +1439,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                   const SizedBox(height: 14),
                   LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0).toDouble()),
                   const SizedBox(height: 8),
-                  Text(value <= 0\n                      ? '等待视频流数据（部分源不提供总时长，暂无法计算百分比）'\n                      : '${(value * 100).toStringAsFixed(1)}%'),
+                  Text(value <= 0
+                      ? '等待视频流数据（部分源不提供总时长，暂无法计算百分比）'
+                      : '${(value * 100).toStringAsFixed(1)}%'),
                   Text('已完成 $completed / ${result.length} 集'),
                 ],
               ),
