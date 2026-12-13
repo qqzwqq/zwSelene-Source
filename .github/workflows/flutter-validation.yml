@@ -54,10 +54,32 @@ jobs:
       - name: Build Android release APKs
         if: github.event_name == 'push'
         run: flutter build apk --release --split-per-abi --no-pub
-      - name: Upload test APKs
+      - name: Verify and report APK signing certificates
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          echo "Release APK files:"
+          find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*release.apk' -print
+          while IFS= read -r apk; do
+            echo "::group::Signing certificate: $(basename "$apk")"
+            "$APKSIGNER" verify --print-certs "$apk"
+            echo "::endgroup::"
+          done < <(find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*release.apk' | sort)
+      - name: Upload Android debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Selene-Android-Test-APKs
-          path: build/app/outputs/flutter-apk/*.apk
+          name: Selene-Android-Debug-APK
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Android release APKs
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selene-Android-Release-APKs
+          path: build/app/outputs/flutter-apk/*-release.apk
           if-no-files-found: error
           retention-days: 14
