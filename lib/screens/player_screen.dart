@@ -1334,7 +1334,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _showDownloadEpisodesSheet() async {
-    if (!Platform.isAndroid || currentDetail == null || currentDetail!.episodes.isEmpty) {
+    if ((!Platform.isAndroid && !Platform.isWindows) ||
+        currentDetail == null ||
+        currentDetail!.episodes.isEmpty) {
       return;
     }
     final episodes = currentDetail!.episodes;
@@ -1612,7 +1614,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       size: 28,
                     ),
                   ),
-                  if (Platform.isAndroid) ...[
+                  if (Platform.isAndroid || Platform.isWindows) ...[
                     const SizedBox(width: 18),
                     GestureDetector(
                       onTap: _showDownloadEpisodesSheet,
