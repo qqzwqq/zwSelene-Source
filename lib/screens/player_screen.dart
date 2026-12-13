@@ -652,41 +652,45 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   /// 动态更新视频数据源
-  Future<void> updateVideoUrl(String newUrl, {Duration? startAt}) async {
-    print("newUrl: $newUrl, startAt: $startAt");
-    try {
-      // 获取 M3U8 代理 URL
-      final m3u8ProxyUrl = await UserDataService.getM3u8ProxyUrl();
+  int _playUrlRequestId = 0;
 
-      // 如果代理 URL 不为空，则将 newUrl encode 后拼接到代理 URL 后面
+  Future<void> updateVideoUrl(String newUrl, {Duration? startAt}) async {
+    final requestId = ++_playUrlRequestId;
+    debugPrint('切换播放地址请求 #$requestId');
+    try {
+      final m3u8ProxyUrl = await UserDataService.getM3u8ProxyUrl();
+      if (!mounted || requestId != _playUrlRequestId) return;
+
       String finalUrl = newUrl;
       if (m3u8ProxyUrl.isNotEmpty) {
-        final encodedUrl = Uri.encodeComponent(newUrl);
-        finalUrl = '$m3u8ProxyUrl$encodedUrl';
-        print("使用 M3U8 代理: $finalUrl");
+        finalUrl = '$m3u8ProxyUrl${Uri.encodeComponent(newUrl)}';
       }
 
       if (_isCasting) {
-        // 构建标题：{title} - {第 x 集} - {sourceName}
-        // 如果总集数为 1，则不显示集数
         final sourceName = currentDetail?.sourceName ?? currentSource;
-        String formattedTitle;
-        if (totalEpisodes > 1) {
-          final episodeNumber = currentEpisodeIndex + 1;
-          formattedTitle = '$videoTitle - 第 $episodeNumber 集 - $sourceName';
-        } else {
-          formattedTitle = '$videoTitle - $sourceName';
-        }
-        // 投屏状态：调用 DLNA 播放器的 updateVideoUrl
-        _dlnaPlayerController?.updateVideoUrl(finalUrl, formattedTitle,
-            startAt: startAt);
+        final formattedTitle = totalEpisodes > 1
+            ? '$videoTitle - 第 ${currentEpisodeIndex + 1} 集 - $sourceName'
+            : '$videoTitle - $sourceName';
+        _dlnaPlayerController?.updateVideoUrl(
+          finalUrl,
+          formattedTitle,
+          startAt: startAt,
+        );
       } else {
-        // 本地播放：根据设备类型调用对应播放器的 updateDataSource
-        await _videoPlayerController?.updateDataSource(finalUrl,
-            startAt: startAt);
+        await _videoPlayerController?.updateDataSource(
+          finalUrl,
+          startAt: startAt,
+        );
       }
-    } catch (e) {
-      // 静默处理错误
+    } catch (error, stackTrace) {
+      debugPrint('更新播放地址失败（请求 #$requestId）：$error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted && requestId == _playUrlRequestId) {
+        setState(() {
+          _showSwitchLoadingOverlay = false;
+        });
+        _showToast('切换播放源失败，请重试');
+      }
     }
   }
 
@@ -972,28 +976,30 @@ class _PlayerScreenState extends State<PlayerScreen>
       _isEpisodesReversed = false;
     });
 
-    // 删除之前的播放记录（如果源发生了变化）
+    // 先更新界面并启动新源，避免等待历史记录写入导致换源卡住。
+    setInfosByDetail(newSource);
+    _checkFavoriteStatus();
+
+    // 不同源的集数可能不同，切换时将索引限制在有效范围内。
+    if (newSource.episodes.isEmpty) {
+      setState(() {
+        _showSwitchLoadingOverlay = false;
+      });
+      _showToast('该播放源没有可播放的剧集');
+      return;
+    }
+    final safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
+    startPlay(safeEpisodeIndex, currentProgress);
+
+    // 删除旧记录放到后台执行，不阻塞播放器切源。
     if (oldSource.isNotEmpty &&
         oldID.isNotEmpty &&
         (oldSource != newSource.source || oldID != newSource.id)) {
-      try {
-        await PageCacheService().deletePlayRecord(oldSource, oldID, context);
-        if (!mounted) return;
-        debugPrint('删除旧源播放记录: $oldSource+$oldID');
-      } catch (e) {
-        debugPrint('删除旧源播放记录失败: $e');
-        if (!mounted) return;
-      }
+      PageCacheService()
+          .deletePlayRecord(oldSource, oldID, context)
+          .then((_) => debugPrint('已清理旧源播放记录'))
+          .catchError((error) => debugPrint('清理旧源播放记录失败: $error'));
     }
-
-    // 更新视频信息
-    setInfosByDetail(newSource);
-
-    // 重新检查收藏状态（因为源和ID可能已改变）
-    _checkFavoriteStatus();
-
-    // 开始播放新源，使用当前播放器的进度
-    startPlay(currentEpisode, currentProgress);
 
     // 延迟滚动到当前源，等待UI更新完成
     WidgetsBinding.instance.addPostFrameCallback((_) {
