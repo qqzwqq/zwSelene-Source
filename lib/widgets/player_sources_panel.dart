@@ -48,6 +48,7 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
   late AnimationController _rotationController;
   bool _isRefreshing = false;
   late ScrollController _scrollController;
+  late List<SearchResult> _displaySources;
 
   @override
   void initState() {
@@ -57,6 +58,7 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
       vsync: this,
     );
     _scrollController = ScrollController();
+    _displaySources = _sortSources();
 
     // 延迟滚动到当前源
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,7 +103,7 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
     return match.group(2)!.toUpperCase() == 'MB' ? amount * 1024 : amount;
   }
 
-  List<SearchResult> get _displaySources {
+  List<SearchResult> _sortSources() {
     final result = List<SearchResult>.of(widget.sources);
     result.sort((a, b) {
       final aInfo = widget.sourcesSpeed['${a.source}_${a.id}'];
@@ -158,6 +160,8 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
       if (!mounted) return;
       setState(() {
         _isRefreshing = false;
+        // 测速全部结束后统一排序，避免测速过程中列表反复跳动。
+        _displaySources = _sortSources();
       });
       _stopRefreshAnimation();
     }
