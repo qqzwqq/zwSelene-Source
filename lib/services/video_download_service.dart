@@ -46,7 +46,7 @@ class VideoDownloadService {
           'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
       'Accept': '*/*',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      'Referer': uri.replace(path: '/', query: null, fragment: null).toString(),
+      'Referer': uri.replace(path: '/', query: '', fragment: '').toString(),
       'Origin': uri.origin,
       ...?headers,
     };
