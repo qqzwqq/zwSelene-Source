@@ -1463,7 +1463,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
           if (sourceUri != null && sourceUri.hasAuthority)
             'Referer': sourceUri
-                .replace(path: '/', query: null, fragment: null)
+                .replace(path: '/', query: '', fragment: '')
                 .toString(),
           if (sourceUri != null && sourceUri.hasAuthority)
             'Origin': sourceUri.origin,
