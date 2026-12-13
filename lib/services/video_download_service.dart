@@ -115,7 +115,7 @@ class VideoDownloadService {
         final message = log.getMessage().trim();
         if (message.isEmpty) return;
         final lower = message.toLowerCase();
-        final durationMatch = RegExp(r'Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}(?:\\.\\d+)?)').firstMatch(message);
+        final durationMatch = RegExp(r'Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)').firstMatch(message);
         if (durationMatch != null && totalDurationMs <= 0) {
           final hours = int.tryParse(durationMatch.group(1)!) ?? 0;
           final minutes = int.tryParse(durationMatch.group(2)!) ?? 0;
