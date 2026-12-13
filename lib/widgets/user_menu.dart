@@ -865,7 +865,7 @@ class _UserMenuState extends State<UserMenu> {
                           child: Row(
                             children: [
                               const Icon(
-                                LucideIcons.folderDown,
+                                LucideIcons.download,
                                 size: 20,
                                 color: Color(0xFF10b981),
                               ),
