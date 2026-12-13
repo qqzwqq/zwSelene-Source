@@ -144,7 +144,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
       // 避免每一帧都重建整套手势层和控制按钮。
       final now = DateTime.now();
       if (now.difference(_lastPositionUiUpdate) <
-          const Duration(milliseconds: 500)) {
+          const Duration(seconds: 1)) {
         return;
       }
       _lastPositionUiUpdate = now;
