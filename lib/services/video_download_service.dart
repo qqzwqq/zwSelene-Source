@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_https/return_code.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:flutter_background/flutter_background.dart';
 
 /// Downloads an HTTP(S) video source and remuxes HLS streams into a real MP4.
 class VideoDownloadService {
@@ -52,6 +53,26 @@ class VideoDownloadService {
       ..write('-map 0:v:0? -map 0:a? ')
       ..write('-c copy -movflags +faststart -f mp4 ')
       ..write('"${_escapeDoubleQuotes(output.path)}"');
+
+    var backgroundExecutionEnabled = false;
+    if (Platform.isAndroid) {
+      final initialized = await FlutterBackground.initialize(
+        androidConfig: const FlutterBackgroundAndroidConfig(
+          notificationTitle: 'Selene 视频下载',
+          notificationText: '下载任务正在后台运行',
+          notificationImportance: AndroidNotificationImportance.low,
+          notificationIcon: AndroidResource(name: 'ic_launcher', defType: 'mipmap'),
+        ),
+      );
+      if (!initialized) {
+        throw StateError('无法启动后台下载服务，请检查通知权限');
+      }
+      backgroundExecutionEnabled =
+          await FlutterBackground.enableBackgroundExecution();
+      if (!backgroundExecutionEnabled) {
+        throw StateError('无法保持后台下载，请检查系统后台运行权限');
+      }
+    }
 
     final completer = Completer<String>();
     onStatus?.call('正在连接视频源...');
@@ -128,6 +149,11 @@ class VideoDownloadService {
         await output.delete();
       }
       rethrow;
+    } finally {
+      if (backgroundExecutionEnabled &&
+          FlutterBackground.isBackgroundExecutionEnabled) {
+        await FlutterBackground.disableBackgroundExecution();
+      }
     }
   }
 
