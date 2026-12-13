@@ -107,6 +107,7 @@ class _LocalDownloadPlayerScreenState extends State<LocalDownloadPlayerScreen> {
                 ),
               )
             : Stack(
+                fit: StackFit.expand,
                 alignment: Alignment.center,
                 children: [
                   Positioned.fill(

@@ -17,6 +17,7 @@ import '../models/douban_movie.dart';
 import '../models/play_record.dart';
 import '../services/page_cache_service.dart';
 import '../services/video_download_service.dart';
+import '../services/download_task_registry.dart';
 import '../widgets/switch_loading_overlay.dart';
 import '../widgets/dlna_player.dart';
 import '../widgets/dlna_device_dialog.dart';
@@ -1469,6 +1470,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     for (final index in result) {
       if (!mounted) break;
       final episodeLabel = '第 ${index + 1} 集';
+      final taskId = '${DateTime.now().microsecondsSinceEpoch}_$index';
+      DownloadTaskRegistry.start(
+        id: taskId,
+        title: videoTitle,
+        episode: episodeLabel,
+      );
       progress.value = completed / result.length;
       status.value = '$episodeLabel：正在连接视频源...';
       try {
@@ -1499,10 +1506,16 @@ class _PlayerScreenState extends State<PlayerScreen>
           headers: downloadHeaders,
           onProgress: (value) {
             progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
+            DownloadTaskRegistry.update(
+              taskId,
+              progress: value,
+              status: value > 0 ? '正在下载并封装 MP4（${(value * 100).toStringAsFixed(1)}%）' : '正在下载并封装 MP4...',
+            );
             if (value > 0) minimizeDownloadTimer?.cancel();
           },
           onStatus: (message) {
             status.value = '$episodeLabel：$message';
+            DownloadTaskRegistry.update(taskId, status: message);
             // 部分源不返回总时长，进度会一直为 0；短暂显示状态后自动收起弹窗，下载继续执行。
             if (message.contains('正在下载并封装 MP4') &&
                 progress.value <= 0 &&
@@ -1523,10 +1536,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           completed++;
           progress.value = completed / result.length;
           status.value = '$episodeLabel：已保存';
+          DownloadTaskRegistry.finish(taskId);
         } else {
           throw StateError('下载文件未成功保存');
         }
       } catch (error) {
+        DownloadTaskRegistry.fail(taskId, '下载失败：$error');
         failures.add('$episodeLabel：$error');
         completed++;
         progress.value = completed / result.length;

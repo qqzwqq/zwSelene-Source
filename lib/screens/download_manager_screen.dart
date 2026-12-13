@@ -1,10 +1,13 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'local_download_player_screen.dart';
+import '../services/download_task_registry.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
   const DownloadManagerScreen({super.key});
@@ -23,11 +26,28 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   List<_DownloadEntry> _files = [];
   bool _loading = true;
   String? _error;
+  bool _hadActiveTasks = false;
 
   @override
   void initState() {
     super.initState();
+    _hadActiveTasks = DownloadTaskRegistry.tasks.value.isNotEmpty;
+    DownloadTaskRegistry.tasks.addListener(_onDownloadTasksChanged);
     _loadFiles();
+  }
+
+  void _onDownloadTasksChanged() {
+    final hasActiveTasks = DownloadTaskRegistry.tasks.value.isNotEmpty;
+    if (_hadActiveTasks && !hasActiveTasks) {
+      _loadFiles();
+    }
+    _hadActiveTasks = hasActiveTasks;
+  }
+
+  @override
+  void dispose() {
+    DownloadTaskRegistry.tasks.removeListener(_onDownloadTasksChanged);
+    super.dispose();
   }
 
   Future<Directory> _downloadDirectory() async {
@@ -180,59 +200,103 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           ),
         ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(child: Text('读取下载目录失败：$_error'))
-              : _files.isEmpty
-                  ? RefreshIndicator(
-                      onRefresh: _loadFiles,
-                      child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        children: const [
-                          SizedBox(height: 180),
-                          Icon(Icons.download_for_offline_outlined, size: 54),
-                          SizedBox(height: 12),
-                          Center(child: Text('还没有已完成的视频下载')),
-                          SizedBox(height: 8),
-                          Center(child: Text('下载完成的 MP4 会保存在应用本地目录', style: TextStyle(fontSize: 12))),
+      body: ValueListenableBuilder<List<DownloadTaskInfo>>(
+        valueListenable: DownloadTaskRegistry.tasks,
+        builder: (context, tasks, _) => Column(
+          children: [
+            if (tasks.isNotEmpty)
+              Card(
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.downloading, color: Colors.green),
+                          SizedBox(width: 8),
+                          Text('正在下载', style: TextStyle(fontWeight: FontWeight.bold)),
                         ],
                       ),
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _loadFiles,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.all(12),
-                        itemCount: _files.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final entry = _files[index];
-                          final size = entry.file.lengthSync();
-                          final modified = entry.file.lastModifiedSync();
-                          return ListTile(
-                            leading: const CircleAvatar(child: Icon(Icons.movie)),
-                            title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                            subtitle: Text('${_formatSize(size)} · ${modified.toLocal()}'),
-                            onTap: () => _play(entry),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: '播放',
-                                  icon: const Icon(Icons.play_circle_outline),
-                                  onPressed: () => _play(entry),
-                                ),
-                                IconButton(
-                                  tooltip: '删除',
-                                  icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
-                                  onPressed: () => _delete(entry),
-                                ),
-                              ],
+                      const SizedBox(height: 8),
+                      ...tasks.map((task) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${task.title} · ${task.episode}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            const SizedBox(height: 4),
+                            Text(task.status, style: Theme.of(context).textTheme.bodySmall),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(
+                              value: task.progress > 0 ? task.progress.clamp(0.0, 1.0) : null,
                             ),
-                          );
-                        },
-                      ),
-                    ),
+                          ],
+                        ),
+                      )),
+                    ],
+                  ),
+                ),
+              ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Center(child: Text('读取下载目录失败：$_error'))
+                      : _files.isEmpty
+                          ? RefreshIndicator(
+                              onRefresh: _loadFiles,
+                              child: ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                children: const [
+                                  SizedBox(height: 180),
+                                  Icon(Icons.download_for_offline_outlined, size: 54),
+                                  SizedBox(height: 12),
+                                  Center(child: Text('还没有已完成的视频下载')),
+                                  SizedBox(height: 8),
+                                  Center(child: Text('下载完成的 MP4 会保存在应用本地目录', style: TextStyle(fontSize: 12))),
+                                ],
+                              ),
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _loadFiles,
+                              child: ListView.separated(
+                                padding: const EdgeInsets.all(12),
+                                itemCount: _files.length,
+                                separatorBuilder: (_, __) => const Divider(height: 1),
+                                itemBuilder: (context, index) {
+                                  final entry = _files[index];
+                                  final size = entry.file.lengthSync();
+                                  final modified = entry.file.lastModifiedSync();
+                                  return ListTile(
+                                    leading: const CircleAvatar(child: Icon(Icons.movie)),
+                                    title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                                    subtitle: Text('${_formatSize(size)} · ${modified.toLocal()}'),
+                                    onTap: () => _play(entry),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: '播放',
+                                          icon: const Icon(Icons.play_circle_outline),
+                                          onPressed: () => _play(entry),
+                                        ),
+                                        IconButton(
+                                          tooltip: '删除',
+                                          icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
+                                          onPressed: () => _delete(entry),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
