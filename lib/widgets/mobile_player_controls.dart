@@ -892,22 +892,6 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                       ),
                     ),
                   ),
-                if (Platform.isAndroid && widget.onDownload != null)
-                  GestureDetector(
-                    onTap: () {
-                      _onUserInteraction();
-                      widget.onDownload?.call();
-                    },
-                    behavior: HitTestBehavior.opaque,
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      child: Icon(
-                        Icons.download,
-                        color: Colors.white,
-                        size: _isFullscreen ? 22 : 20,
-                      ),
-                    ),
-                  ),
                 if (Platform.isAndroid)
                   GestureDetector(
                     onTap: () async {
