@@ -2401,6 +2401,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _refreshAnimationController.repeat();
     }
 
+    final m3u8Service = M3U8Service();
     try {
       // 清空之前的测速结果
       allSourcesSpeed.clear();
@@ -2409,7 +2410,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       aSetState(() {});
 
       // 使用新的实时测速方法
-      final m3u8Service = M3U8Service();
       await m3u8Service.testSourcesWithCallback(
         allSources,
         (String sourceId, Map<String, dynamic> speedData) {
@@ -2428,8 +2428,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (e) {
       // 静默处理错误
     } finally {
+      m3u8Service.dispose();
       // 如果是从外部调用（非面板），停止刷新状态
-      if (stateSetter == null) {
+      if (stateSetter == null && mounted) {
         setState(() {
           _isRefreshing = false;
         });
