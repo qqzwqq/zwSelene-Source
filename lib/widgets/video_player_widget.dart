@@ -331,7 +331,13 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       _playbackSpeed.value = currentSpeed;
       await _player!.setRate(currentSpeed);
       if (mounted && generation == _dataSourceGeneration) {
-        setState(() => _hasCompleted = false);
+        setState(() {
+          _hasCompleted = false;
+          _isLoadingVideo = false;
+        });
+        // 成功打开新媒体后主动通知页面层，避免仅依赖 duration 流变化
+        // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
+        widget.onReady?.call();
       }
     } catch (error, stackTrace) {
       debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
