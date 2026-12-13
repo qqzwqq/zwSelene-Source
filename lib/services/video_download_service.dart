@@ -39,16 +39,26 @@ class VideoDownloadService {
     // 先写入临时文件，只有完整封装成功后才显示为已完成下载。
     final temporaryOutput = File('${output.path}.part');
 
+    // FFmpeg 使用独立网络栈，不能假设它会自动继承播放器的浏览器请求头。
+    // 默认模拟常见浏览器请求；调用方提供的源站请求头优先级更高。
+    final requestHeaders = <String, String>{
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      'Accept': '*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      'Referer': uri.replace(path: '/', query: null, fragment: null).toString(),
+      'Origin': uri.origin,
+      ...?headers,
+    };
+    final headerBlock = requestHeaders.entries
+        .map((entry) => '${entry.key}: ${entry.value}\\r\\n')
+        .join();
+
     final command = StringBuffer()
       ..write('-y ')
       ..write('-protocol_whitelist "file,http,https,tcp,tls,crypto,data" ')
-      ..write('-rw_timeout 15000000 ');
-    if (headers != null && headers.isNotEmpty) {
-      final headerBlock = headers.entries
-          .map((entry) => '${entry.key}: ${entry.value}\r\n')
-          .join();
-      command.write('-headers "${_escapeDoubleQuotes(headerBlock)}" ');
-    }
+      ..write('-rw_timeout 15000000 ')
+      ..write('-headers "${_escapeDoubleQuotes(headerBlock)}" ');
     command
       ..write('-allowed_extensions ALL ')
       ..write('-i "${_escapeDoubleQuotes(url)}" ')
