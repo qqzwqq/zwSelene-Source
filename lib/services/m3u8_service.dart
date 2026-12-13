@@ -115,42 +115,27 @@ class M3U8Service {
 
   /// 测量网络延迟（RTT - Round Trip Time）
   Future<int> _measureLatency(String url) async {
-    try {
-      // 创建临时的 Dio 实例用于延迟测量
-      final tempDio = Dio();
-      tempDio.options.connectTimeout = const Duration(seconds: 5);
-      tempDio.options.receiveTimeout = const Duration(seconds: 5);
-      tempDio.options.headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    final tempDio = Dio()
+      ..options.connectTimeout = const Duration(seconds: 3)
+      ..options.receiveTimeout = const Duration(seconds: 3)
+      ..options.headers = {
+        'User-Agent': 'Mozilla/5.0',
         'Accept': '*/*',
       };
-      
-      // 使用 HEAD 请求测量延迟，减少数据传输
-      final stopwatch = Stopwatch()..start();
-      
-      try {
-        await tempDio.head(url);
-        stopwatch.stop();
-        final latency = stopwatch.elapsedMilliseconds;
-        return latency;
-      } on DioException catch (dioError) {
-        // 对于 DioException，检查是否收到了服务器响应
-        if (dioError.response != null) {
-          // 有响应，说明网络连接成功，只是状态码不是 2xx
-          stopwatch.stop();
-          final latency = stopwatch.elapsedMilliseconds;
-          return latency;
-        } else {
-          // 没有响应，说明连接失败
-          return -1;
-        }
-      }
-      
-    } catch (e) {
-      return -1; // 返回 -1 表示测量失败
+    final stopwatch = Stopwatch()..start();
+    try {
+      await tempDio.head(url);
+      return stopwatch.elapsedMilliseconds;
+    } on DioException catch (error) {
+      // 403/404 等响应也代表已连到服务器，保留 RTT 数据。
+      if (error.response != null) return stopwatch.elapsedMilliseconds;
+      return -1;
+    } catch (_) {
+      return -1;
+    } finally {
+      tempDio.close(force: true);
     }
   }
-
 
   /// 从 M3U8 文件获取分辨率
   Future<Map<String, int>> _getResolutionFromM3U8(String m3u8Url) async {
@@ -192,46 +177,26 @@ class M3U8Service {
 
   /// 测量下载速度
   Future<double> _measureDownloadSpeed(List<String> segments) async {
+    if (segments.isEmpty) return 0.0;
+
+    // 只抽测一个分片，并优先使用 HTTP Range 限制读取量，避免测速时
+    // 把整段 TS 下载下来影响正在播放的视频。
+    final stopwatch = Stopwatch()..start();
     try {
-      // 使用前3个片段进行测速
-      final segmentsToTest = segments.take(3).toList();
-      
-      final stopwatch = Stopwatch()..start();
-      int totalBytes = 0;
-      int successfulDownloads = 0;
-      
-      // 并发下载片段
-      final futures = segmentsToTest.map((segmentUrl) async {
-        try {
-          final response = await _dio.get(
-            segmentUrl,
-            options: Options(
-              responseType: ResponseType.bytes,
-              receiveTimeout: const Duration(seconds: 5),
-            ),
-          );
-          
-          final bytes = (response.data as Uint8List).length;
-          totalBytes += bytes;
-          successfulDownloads++;
-        } catch (e) {
-          // 忽略下载失败的片段
-        }
-      });
-      
-      await Future.wait(futures);
+      final response = await _dio.get<Uint8List>(
+        segments.first,
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(seconds: 4),
+          sendTimeout: const Duration(seconds: 3),
+          headers: const {'Range': 'bytes=0-262143'},
+        ),
+      );
       stopwatch.stop();
-      
-      if (successfulDownloads == 0 || totalBytes == 0) {
-        return 0.0;
-      }
-      
-      // 计算下载速度 (KB/s)
-      final elapsedSeconds = stopwatch.elapsedMilliseconds / 1000.0;
-      final downloadSpeed = (totalBytes / 1024) / elapsedSeconds;
-      
-      return downloadSpeed;
-    } catch (e) {
+      final bytes = (response.data ?? Uint8List(0)).length;
+      if (bytes == 0 || stopwatch.elapsedMilliseconds <= 0) return 0.0;
+      return (bytes / 1024) / (stopwatch.elapsedMilliseconds / 1000.0);
+    } catch (_) {
       return 0.0;
     }
   }
@@ -495,86 +460,60 @@ class M3U8Service {
   Future<void> testSourcesWithCallback(
     List<dynamic> allSources,
     Function(String sourceId, Map<String, dynamic> speedData) onSourceCompleted, {
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 7),
   }) async {
     if (allSources.isEmpty) return;
-    
-    // 为每个源选择要测试的集数链接
-    final testUrls = <String, String>{}; // sourceId -> episodeUrl
-    
+
+    final testUrls = <String, String>{};
     for (final source in allSources) {
       final sourceId = '${source.source}_${source.id}';
-      String episodeUrl;
-      
-      // 选择第二集链接，如果没有第二集则选择第一集
-      if (source.episodes.length >= 2) {
-        episodeUrl = source.episodes[1]; // 第二集
-      } else if (source.episodes.isNotEmpty) {
-        episodeUrl = source.episodes[0]; // 第一集
-      } else {
-        continue; // 跳过没有集数的源
-      }
-      
+      if (source.episodes.isEmpty) continue;
+      final episodeUrl = source.episodes.length >= 2
+          ? source.episodes[1]
+          : source.episodes.first;
       testUrls[sourceId] = episodeUrl;
     }
-    
-    // 创建并发测速任务
-    final futures = testUrls.entries.map((entry) async {
-      final sourceId = entry.key;
-      final episodeUrl = entry.value;
-      
-      try {
-        final streamInfo = await getStreamInfo(episodeUrl).timeout(
-          timeout,
-          onTimeout: () {
-            return {
-              'resolution': {'width': 0, 'height': 0},
-              'downloadSpeed': 0.0,
-              'latency': 0,
-              'success': false,
-              'error': '获取流信息超时',
+
+    // 限制最多 3 个源同时测速，避免大量源同时下载分片挤占播放带宽。
+    final entries = testUrls.entries.toList(growable: false);
+    var nextIndex = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (nextIndex >= entries.length) return;
+        final entry = entries[nextIndex++];
+        Map<String, dynamic> speedData;
+        try {
+          final streamInfo = await getStreamInfo(entry.value).timeout(timeout);
+          if (streamInfo['success'] == true) {
+            final resolutionData =
+                streamInfo['resolution'] as Map<String, int>;
+            speedData = {
+              'quality': _convertResolutionToString(resolutionData),
+              'loadSpeed': _formatDownloadSpeed(
+                streamInfo['downloadSpeed'] as double,
+              ),
+              'pingTime': '${streamInfo['latency']}ms',
             };
-          },
-        );
-        
-        if (streamInfo['success']) {
-          final downloadSpeed = streamInfo['downloadSpeed'] as double;
-          final latency = streamInfo['latency'] as int;
-          final resolutionData = streamInfo['resolution'] as Map<String, int>;
-          
-          // 转换分辨率为标准格式
-          final resolution = _convertResolutionToString(resolutionData);
-          
-          final speedData = {
-            'quality': resolution,
-            'loadSpeed': _formatDownloadSpeed(downloadSpeed),
-            'pingTime': '${latency}ms',
-          };
-          
-          // 实时回调结果
-          onSourceCompleted(sourceId, speedData);
-        } else {
-          // 测速失败的情况
-          final speedData = {
+          } else {
+            speedData = {
+              'quality': '未知',
+              'loadSpeed': '超时',
+              'pingTime': '超时',
+            };
+          }
+        } catch (_) {
+          speedData = {
             'quality': '未知',
             'loadSpeed': '超时',
             'pingTime': '超时',
           };
-          onSourceCompleted(sourceId, speedData);
         }
-      } catch (e) {
-        // 异常情况
-        final speedData = {
-          'quality': '未知',
-          'loadSpeed': '超时',
-          'pingTime': '超时',
-        };
-        onSourceCompleted(sourceId, speedData);
+        onSourceCompleted(entry.key, speedData);
       }
-    });
-    
-    // 并发执行所有测速任务，每个任务完成后会立即触发回调
-    await Future.wait(futures);
+    }
+
+    final workerCount = entries.length < 3 ? entries.length : 3;
+    await Future.wait(List.generate(workerCount, (_) => worker()));
   }
 
   /// 释放资源
