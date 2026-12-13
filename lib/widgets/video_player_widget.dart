@@ -142,6 +142,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   VoidCallback? _exitWebFullscreenCallback;
   final Pip _pip = Pip();
   bool _isPipMode = false;
+  int _sourceSwitchGeneration = 0;
+  Future<void> _sourceSwitchQueue = Future<void>.value();
 
   @override
   void initState() {
@@ -288,51 +290,67 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     String url, {
     Duration? startAt,
     Map<String, String>? headers,
-  }) async {
-    if (_playerDisposed) {
-      return;
-    }
+  }) {
+    if (_playerDisposed) return Future<void>.value();
+
+    final requestId = ++_sourceSwitchGeneration;
     _currentUrl = url;
     if (headers != null) {
       _currentHeaders = headers;
     }
-
-    if (_player == null) {
-      await _initializePlayer();
-      return;
+    if (mounted) {
+      setState(() => _isLoadingVideo = true);
     }
 
-    setState(() {
-      _isLoadingVideo = true;
+    // 串行执行播放器 open，快速连续点选源/剧集时只执行最后一个有效请求。
+    _sourceSwitchQueue = _sourceSwitchQueue.catchError((_) {}).then((_) async {
+      if (_playerDisposed || requestId != _sourceSwitchGeneration) return;
+
+      if (_player == null) {
+        await _initializePlayer();
+        return;
+      }
+
+      final player = _player!;
+      final currentSpeed = player.state.rate;
+      try {
+        await player.open(
+          Media(
+            url,
+            start: startAt,
+            httpHeaders: _currentHeaders ?? const <String, String>{},
+          ),
+          play: true,
+        ).timeout(const Duration(seconds: 25));
+
+        if (_playerDisposed || requestId != _sourceSwitchGeneration) return;
+        _playbackSpeed.value = currentSpeed;
+        await player.setRate(currentSpeed);
+        if (mounted && requestId == _sourceSwitchGeneration) {
+          setState(() => _hasCompleted = false);
+        }
+      } on TimeoutException {
+        debugPrint('VideoPlayerWidget: source switch timed out (#$requestId)');
+        if (!_playerDisposed && requestId == _sourceSwitchGeneration) {
+          await player.stop();
+          if (mounted) setState(() => _isLoadingVideo = false);
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('切换视频源超时，请尝试其他线路')),
+          );
+        }
+      } catch (error, stackTrace) {
+        debugPrint('VideoPlayerWidget: source switch failed (#$requestId): $error');
+        debugPrintStack(stackTrace: stackTrace);
+        if (mounted && requestId == _sourceSwitchGeneration) {
+          setState(() => _isLoadingVideo = false);
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('切换视频源失败，请尝试其他线路')),
+          );
+        }
+      }
     });
 
-    try {
-      final currentSpeed = _player!.state.rate;
-      await _player!.open(
-        Media(
-          url,
-          start: startAt,
-          httpHeaders: _currentHeaders ?? const <String, String>{},
-        ),
-        play: true,
-      );
-      _playbackSpeed.value = currentSpeed;
-      await _player!.setRate(currentSpeed);
-      if (mounted) {
-        setState(() {
-          _hasCompleted = false;
-          // _isLoadingVideo = false;
-        });
-      }
-      // widget.onReady?.call();
-    } catch (error) {
-      debugPrint('VideoPlayerWidget: error while changing source $error');
-      if (mounted) {
-        setState(() {
-          _isLoadingVideo = false;
-        });
-      }
-    }
+    return _sourceSwitchQueue;
   }
 
   void _addProgressListener(VoidCallback listener) {
