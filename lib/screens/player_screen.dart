@@ -365,9 +365,15 @@ class _PlayerScreenState extends State<PlayerScreen>
               .key;
     }
 
-    // 如果豆瓣ID发生变化且有效，获取豆瓣详情
-    if (videoDoubanID != oldVideoDoubanID && videoDoubanID > 0) {
-      _fetchDoubanDetails();
+    // 每次切换影片/播放源后都确保豆瓣详情可用。
+    // 不能只在 ID 变化时请求：页面复用、首次数据补齐或上次请求失败时，
+    // ID 可能相同但 doubanDetails 仍为空，导致相关推荐区域一直不显示。
+    if (videoDoubanID > 0) {
+      if (videoDoubanID != oldVideoDoubanID || doubanDetails == null) {
+        _fetchDoubanDetails();
+      }
+    } else {
+      doubanDetails = null;
     }
 
     // 延迟调用自动滚动，确保UI已更新
@@ -404,10 +410,20 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
         });
       } else {
-        print('获取豆瓣详情失败: ${response.message}');
+        debugPrint('获取豆瓣详情失败（豆瓣ID: $requestDoubanId）: ${response.message}');
+        if (mounted && videoDoubanID.toString() == requestDoubanId) {
+          setState(() {
+            doubanDetails = null;
+          });
+        }
       }
     } catch (e) {
-      print('获取豆瓣详情异常: $e');
+      debugPrint('获取豆瓣详情异常: $e');
+      if (mounted && videoDoubanID.toString() == requestDoubanId) {
+        setState(() {
+          doubanDetails = null;
+        });
+      }
     }
   }
 
