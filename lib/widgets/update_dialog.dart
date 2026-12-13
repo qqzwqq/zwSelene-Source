@@ -368,8 +368,11 @@ class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
         },
       );
       if (!mounted) return;
-      Navigator.of(context).pop();
+      // Keep the progress dialog alive until Android accepts the installer intent.
+      // Otherwise an installation-launch error is hidden after the dialog is closed.
       await VersionService.openDownloadedFile(path);
+      if (!mounted) return;
+      Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
