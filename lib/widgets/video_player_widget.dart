@@ -553,7 +553,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
               ValueListenableBuilder<double>(
                 valueListenable: progress,
                 builder: (context, value, _) => LinearProgressIndicator(
-                  value: downloadDuration > Duration.zero ? value : null,
+                  value: value > 0 ? value : null,
                   minHeight: 6,
                   borderRadius: BorderRadius.circular(6),
                 ),
@@ -570,7 +570,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
               ValueListenableBuilder<double>(
                 valueListenable: progress,
                 builder: (context, value, _) => Text(
-                  downloadDuration > Duration.zero ? '${(value * 100).round()}%' : '正在下载并封装...',
+                  value > 0 ? '${(value * 100).round()}%' : '正在读取视频时长并下载...',
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ),
