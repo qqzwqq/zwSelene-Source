@@ -581,10 +581,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       }
       await Gal.putVideo(outputPath, album: 'Selene');
 
-      final outputFile = File(outputPath);
-      if (await outputFile.exists()) {
-        await outputFile.delete();
-      }
+      // Keep the app-private MP4 copy so it remains visible in Download Manager.
       closeDialog();
       await dialogFuture;
       if (mounted) {
