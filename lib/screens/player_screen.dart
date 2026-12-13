@@ -1439,7 +1439,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   const SizedBox(height: 14),
                   LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0).toDouble()),
                   const SizedBox(height: 8),
-                  Text(value <= 0 ? '正在获取视频时长...' : '${(value * 100).toStringAsFixed(1)}%'),
+                  Text(value <= 0\n                      ? '等待视频流数据（部分源不提供总时长，暂无法计算百分比）'\n                      : '${(value * 100).toStringAsFixed(1)}%'),
                   Text('已完成 $completed / ${result.length} 集'),
                 ],
               ),
@@ -1454,7 +1454,21 @@ class _PlayerScreenState extends State<PlayerScreen>
       progress.value = completed / result.length;
       status.value = '$episodeLabel：正在连接视频源...';
       try {
-        var url = episodes[index];
+        final sourceUrl = episodes[index];
+        final sourceUri = Uri.tryParse(sourceUrl);
+        final downloadHeaders = <String, String>{
+          'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+          'Accept': '*/*',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          if (sourceUri != null && sourceUri.hasAuthority)
+            'Referer': sourceUri
+                .replace(path: '/', query: null, fragment: null)
+                .toString(),
+          if (sourceUri != null && sourceUri.hasAuthority)
+            'Origin': sourceUri.origin,
+        };
+        var url = sourceUrl;
         final proxy = await UserDataService.getM3u8ProxyUrl();
         if (proxy.isNotEmpty) {
           url = '$proxy${Uri.encodeComponent(url)}';
@@ -1464,6 +1478,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           title: videoTitle,
           episode: episodeLabel,
           duration: Duration.zero,
+          headers: downloadHeaders,
           onProgress: (value) {
             progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
           },
