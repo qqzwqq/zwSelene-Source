@@ -374,6 +374,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     } else {
       doubanDetails = null;
+      _fetchDoubanDetails();
     }
 
     // 延迟调用自动滚动，确保UI已更新
@@ -384,46 +385,87 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  /// 获取豆瓣详情数据
+  int _recommendationsGeneration = 0;
+  List<DoubanRecommendItem> _fallbackRecommends = [];
+
+  /// 获取豆瓣详情；当源没有豆瓣 ID 或详情未返回相关推荐时，使用热门内容兜底。
   Future<void> _fetchDoubanDetails() async {
-    if (videoDoubanID <= 0) {
+    final generation = ++_recommendationsGeneration;
+    final requestDoubanId = videoDoubanID > 0 ? videoDoubanID.toString() : '';
+
+    if (requestDoubanId.isEmpty) {
       doubanDetails = null;
+      await _loadFallbackRecommendations(generation);
       return;
     }
 
-    final requestDoubanId = videoDoubanID.toString();
     try {
       final response = await DoubanService.getDoubanDetails(
         context,
         doubanId: requestDoubanId,
       );
-      if (!mounted || videoDoubanID.toString() != requestDoubanId) return;
+      if (!mounted ||
+          generation != _recommendationsGeneration ||
+          videoDoubanID.toString() != requestDoubanId) {
+        return;
+      }
 
       if (response.success && response.data != null) {
         setState(() {
           doubanDetails = response.data;
-          // 如果当前视频描述为空或是"暂无简介"，使用豆瓣的描述
+          _fallbackRecommends = [];
           if ((videoDesc.isEmpty || videoDesc == '暂无简介') &&
               response.data!.summary != null &&
               response.data!.summary!.isNotEmpty) {
             videoDesc = response.data!.summary!;
           }
         });
+        if (response.data!.recommends.isEmpty) {
+          await _loadFallbackRecommendations(generation);
+        }
       } else {
         debugPrint('获取豆瓣详情失败（豆瓣ID: $requestDoubanId）: ${response.message}');
-        if (mounted && videoDoubanID.toString() == requestDoubanId) {
-          setState(() {
-            doubanDetails = null;
-          });
+        if (mounted && generation == _recommendationsGeneration) {
+          setState(() => doubanDetails = null);
+          await _loadFallbackRecommendations(generation);
         }
       }
     } catch (e) {
       debugPrint('获取豆瓣详情异常: $e');
-      if (mounted && videoDoubanID.toString() == requestDoubanId) {
-        setState(() {
-          doubanDetails = null;
-        });
+      if (mounted && generation == _recommendationsGeneration) {
+        setState(() => doubanDetails = null);
+        await _loadFallbackRecommendations(generation);
       }
+    }
+  }
+
+  Future<void> _loadFallbackRecommendations(int generation) async {
+    try {
+      final response = await DoubanService.getHotMovies(
+        context,
+        pageLimit: 12,
+      );
+      if (!mounted || generation != _recommendationsGeneration) return;
+
+      final currentTitle = videoTitle.trim().toLowerCase();
+      final items = (response.success ? response.data : null) ?? [];
+      final recommends = items
+          .where((movie) =>
+              movie.id.isNotEmpty &&
+              movie.title.trim().isNotEmpty &&
+              movie.title.trim().toLowerCase() != currentTitle)
+          .take(6)
+          .map((movie) => DoubanRecommendItem(
+                id: movie.id,
+                title: movie.title,
+                poster: movie.poster,
+                rate: movie.rate,
+              ))
+          .toList();
+
+      setState(() => _fallbackRecommends = recommends);
+    } catch (e) {
+      debugPrint('加载推荐兜底数据失败: $e');
     }
   }
 
@@ -1597,10 +1639,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 构建相关推荐区域
   Widget _buildRecommendsSection(ThemeData theme) {
-    // 如果没有豆瓣详情或推荐列表为空，不显示此区域
-    if (doubanDetails == null || doubanDetails!.recommends.isEmpty) {
-      return const SizedBox.shrink();
-    }
+    final recommends = doubanDetails?.recommends.isNotEmpty == true
+        ? doubanDetails!.recommends
+        : _fallbackRecommends;
+    if (recommends.isEmpty) return const SizedBox.shrink();
 
     return Column(
       children: [
@@ -1624,15 +1666,16 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         const SizedBox(height: 16),
         // 推荐卡片网格
-        _buildRecommendsGrid(theme)
+        _buildRecommendsGrid(theme, recommends)
       ],
     );
   }
 
   /// 构建推荐卡片网格
-  Widget _buildRecommendsGrid(ThemeData theme) {
-    final recommends = doubanDetails!.recommends;
-
+  Widget _buildRecommendsGrid(
+    ThemeData theme,
+    List<DoubanRecommendItem> recommends,
+  ) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final double screenWidth = constraints.maxWidth;
