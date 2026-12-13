@@ -135,6 +135,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   String? _currentUrl;
   Map<String, String>? _currentHeaders;
   final List<VoidCallback> _progressListeners = [];
+  DateTime _lastProgressListenerUpdate =
+      DateTime.fromMillisecondsSinceEpoch(0);
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completedSubscription;
@@ -230,6 +232,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _durationSubscription?.cancel();
 
     _positionSubscription = _player!.stream.position.listen((_) {
+      // media_kit 的 position 事件可能远高于 UI 和播放记录所需频率。
+      // 播放记录每 10 秒才可能保存一次，因此每 2 秒通知一次即可，
+      // 避免每帧遍历页面回调给主线程增加负担。
+      final now = DateTime.now();
+      if (now.difference(_lastProgressListenerUpdate) <
+          const Duration(seconds: 2)) {
+        return;
+      }
+      _lastProgressListenerUpdate = now;
       for (final listener in List<VoidCallback>.from(_progressListeners)) {
         try {
           listener();
@@ -316,16 +327,29 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       }
 
       final currentSpeed = _player!.state.rate;
-      await _player!
-          .open(
-            Media(
-              url,
-              start: startAt,
-              httpHeaders: _currentHeaders ?? const <String, String>{},
-            ),
-            play: true,
-          )
-          .timeout(const Duration(seconds: 30));
+      final openOperation = _player!.open(
+        Media(
+          url,
+          start: startAt,
+          httpHeaders: _currentHeaders ?? const <String, String>{},
+        ),
+        play: true,
+      );
+      try {
+        await openOperation.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        // Future.timeout 不会取消 media_kit 的原生 open。不能在原生操作仍运行时
+        // 释放队列，否则下一次切源会与这次 open 并发，导致播放器卡死或失去响应。
+        openOperation.then<void>(
+          (_) {
+            if (!completion.isCompleted) completion.complete();
+          },
+          onError: (Object _, StackTrace __) {
+            if (!completion.isCompleted) completion.complete();
+          },
+        );
+        rethrow;
+      }
 
       if (_playerDisposed || generation != _dataSourceGeneration) return;
       _playbackSpeed.value = currentSpeed;
@@ -347,7 +371,12 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         widget.onReady?.call();
       }
     } finally {
-      if (!completion.isCompleted) completion.complete();
+      // 超时场景下由底层 openOperation 完成回调释放队列。
+      if (!completion.isCompleted &&
+          !(_playerDisposed && _dataSourceGeneration < generation)) {
+        // 普通成功/失败路径在此释放；超时路径已提前安排释放回调。
+        completion.complete();
+      }
     }
   }
 
