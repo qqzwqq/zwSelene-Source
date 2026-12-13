@@ -718,6 +718,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  void _onVideoPlayerError() {
+    if (!mounted) return;
+    setState(() {
+      _showSwitchLoadingOverlay = false;
+    });
+  }
+
   /// 处理视频播放器 ready 事件
   void _onVideoPlayerReady() {
     if (!mounted) return;
@@ -1081,6 +1088,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               _videoPlayerController = controller;
             },
             onReady: _onVideoPlayerReady,
+            onPlaybackError: _onVideoPlayerError,
             onNextEpisode: _onNextEpisode,
             onVideoCompleted: _onVideoCompleted,
             onPause: () {
