@@ -2316,9 +2316,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                         currentId: currentID,
                         sourcesSpeed: allSourcesSpeed,
                         onSourceTap: (source) {
-                          this.setState(() {
-                            _switchSource(source);
-                          });
+                          // _switchSource 内部会自行更新状态，不能再包一层 setState。
+                          _switchSource(source);
                           Navigator.pop(context);
                         },
                         onRefresh: () async {
@@ -2365,9 +2364,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                 currentId: currentID,
                 sourcesSpeed: allSourcesSpeed,
                 onSourceTap: (source) {
-                  this.setState(() {
-                    _switchSource(source);
-                  });
+                  // _switchSource 内部会自行更新状态，不能再包一层 setState。
+                  _switchSource(source);
                   Navigator.pop(context);
                 },
                 onRefresh: () async {
