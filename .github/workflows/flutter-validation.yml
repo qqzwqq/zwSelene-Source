@@ -30,25 +30,32 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-      - name: Prepare fixed Android release signing key
+      - name: Prepare Selene Android release signing key
         if: github.event_name == 'push'
         env:
           KEYSTORE_BASE64: ${{ secrets.SELENE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SELENE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SELENE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SELENE_KEY_PASSWORD }}
+        shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64}" ]; then
-            echo "::error::Missing repository secret SELENE_KEYSTORE_BASE64. Add the fixed Selene signing keystore in Settings > Secrets and variables > Actions."
-            exit 1
-          fi
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required repository secret: ${name}"
+              exit 1
+            fi
+          done
+
           mkdir -p android/app
-          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > android/app/upload-keystore.jks
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
           test -s android/app/upload-keystore.jks
-          cat > android/key.properties <<'EOF'
-          storeFile=upload-keystore.jks
-          storePassword=android
-          keyAlias=androiddebugkey
-          keyPassword=android
-          EOF
+
+          printf 'storeFile=upload-keystore.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+
+          echo "Selene release signing keystore configured."
+
       - name: Build Android debug APK
         run: flutter build apk --debug --no-pub
       - name: Build Android release APKs
@@ -61,13 +68,24 @@ jobs:
           set -euo pipefail
           BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           APKSIGNER="$BUILD_TOOLS/apksigner"
+          EXPECTED_CERT_SHA256="eb2329baa4d6063cc20fc18b0241296ccffe67db0a98213e9bd59c82ba5b8f59"
+
           echo "Release APK files:"
           find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*release.apk' -print
+
           while IFS= read -r apk; do
             echo "::group::Signing certificate: $(basename "$apk")"
-            "$APKSIGNER" verify --print-certs "$apk"
+            CERT_OUTPUT="$("$APKSIGNER" verify --print-certs "$apk" 2>&1)"
+            printf '%s\n' "$CERT_OUTPUT"
+            ACTUAL_CERT_SHA256="$(printf '%s\n' "$CERT_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}' | tr -d ':')"
+            if [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::Unexpected signing certificate for $(basename "$apk"). Expected Selene keystore SHA-256 fingerprint."
+              exit 1
+            fi
+            echo "Signing certificate fingerprint matches the configured Selene keystore."
             echo "::endgroup::"
           done < <(find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*release.apk' | sort)
+
       - name: Upload Android debug APK
         uses: actions/upload-artifact@v4
         with:
