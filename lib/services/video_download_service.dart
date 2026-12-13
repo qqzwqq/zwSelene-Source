@@ -51,7 +51,7 @@ class VideoDownloadService {
       ...?headers,
     };
     final headerBlock = requestHeaders.entries
-        .map((entry) => '${entry.key}: ${entry.value}\\r\\n')
+        .map((entry) => '${entry.key}: ${entry.value}\r\n')
         .join();
 
     final command = StringBuffer()
