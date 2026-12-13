@@ -60,7 +60,7 @@ class VideoDownloadService {
         androidConfig: const FlutterBackgroundAndroidConfig(
           notificationTitle: 'Selene 视频下载',
           notificationText: '下载任务正在后台运行',
-          notificationImportance: AndroidNotificationImportance.low,
+          notificationImportance: AndroidNotificationImportance.normal,
           notificationIcon: AndroidResource(name: 'ic_launcher', defType: 'mipmap'),
         ),
       );
