@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
 import '../widgets/video_player_surface.dart';
 import '../widgets/video_player_widget.dart';
 import '../widgets/video_card.dart';
@@ -14,6 +15,7 @@ import '../models/search_result.dart';
 import '../models/douban_movie.dart';
 import '../models/play_record.dart';
 import '../services/page_cache_service.dart';
+import '../services/video_download_service.dart';
 import '../widgets/switch_loading_overlay.dart';
 import '../widgets/dlna_player.dart';
 import '../widgets/dlna_device_dialog.dart';
@@ -1250,6 +1252,127 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _showDownloadEpisodesSheet() async {
+    if (!Platform.isAndroid || currentDetail == null || currentDetail!.episodes.isEmpty) {
+      return;
+    }
+    final episodes = currentDetail!.episodes;
+    final selected = <int>{currentEpisodeIndex};
+    final result = await showModalBottomSheet<List<int>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1b1b1b),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * 0.72,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 12, 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text('选择下载集数', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                      ),
+                      TextButton(
+                        onPressed: () => setSheetState(() {
+                          selected
+                            ..clear()
+                            ..addAll(List<int>.generate(episodes.length, (i) => i));
+                        }),
+                        child: const Text('全选'),
+                      ),
+                      TextButton(
+                        onPressed: () => setSheetState(() {
+                          selected
+                            ..clear()
+                            ..add(currentEpisodeIndex);
+                        }),
+                        child: const Text('当前集'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: episodes.length,
+                    itemBuilder: (context, index) => CheckboxListTile(
+                      value: selected.contains(index),
+                      activeColor: const Color(0xFF27ae60),
+                      checkColor: Colors.white,
+                      title: Text('第 ${index + 1} 集', style: const TextStyle(color: Colors.white)),
+                      subtitle: Text(
+                        episodes[index].contains('.m3u8') ? 'HLS 视频' : '视频源',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                      onChanged: (checked) => setSheetState(() {
+                        if (checked == true) {
+                          selected.add(index);
+                        } else {
+                          selected.remove(index);
+                        }
+                      }),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: selected.isEmpty
+                          ? null
+                          : () => Navigator.of(sheetContext).pop(selected.toList()..sort()),
+                      icon: const Icon(Icons.download),
+                      label: Text('下载所选（${selected.length} 集）'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result == null || result.isEmpty || !mounted) return;
+
+    var completed = 0;
+    final failures = <String>[];
+    for (final index in result) {
+      if (!mounted) return;
+      final episodeLabel = '第 ${index + 1} 集';
+      try {
+        var url = episodes[index];
+        final proxy = await UserDataService.getM3u8ProxyUrl();
+        if (proxy.isNotEmpty) {
+          url = '$proxy${Uri.encodeComponent(url)}';
+        }
+        final path = await VideoDownloadService.download(
+          url: url,
+          title: videoTitle,
+          episode: episodeLabel,
+          duration: Duration.zero,
+          onStatus: (status) => debugPrint('$episodeLabel：$status'),
+        );
+        if (!await Gal.hasAccess(toAlbum: true)) {
+          await Gal.requestAccess(toAlbum: true);
+        }
+        await Gal.putVideo(path, album: 'Selene');
+        completed++;
+      } catch (error) {
+        failures.add('$episodeLabel：$error');
+      }
+    }
+    if (!mounted) return;
+    final message = failures.isEmpty
+        ? '已完成 $completed 集下载，并保存到相册「Selene」'
+        : '完成 $completed 集，失败 ${failures.length} 集：${failures.take(2).join('；')}';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
+    );
+  }
+
   /// 构建视频详情展示区域
   Widget _buildVideoDetailSection(ThemeData theme) {
     final isDarkMode = theme.brightness == Brightness.dark;
@@ -1297,6 +1420,17 @@ class _PlayerScreenState extends State<PlayerScreen>
                       size: 28,
                     ),
                   ),
+                  if (Platform.isAndroid) ...[
+                    const SizedBox(width: 18),
+                    GestureDetector(
+                      onTap: _showDownloadEpisodesSheet,
+                      child: Icon(
+                        Icons.download,
+                        color: isDarkMode ? Colors.grey[300] : Colors.grey[700],
+                        size: 28,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
