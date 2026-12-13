@@ -53,7 +53,7 @@ class VideoDownloadService {
       ..write('-allowed_extensions ALL ')
       ..write('-i "${_escapeDoubleQuotes(url)}" ')
       ..write('-map 0:v:0? -map 0:a? ')
-      ..write('-c copy -movflags +faststart -f mp4 ')
+      ..write('-c:v copy -c:a aac -b:a 192k -movflags +faststart -f mp4 ')
       ..write('"${_escapeDoubleQuotes(temporaryOutput.path)}"');
 
     var backgroundExecutionEnabled = false;
