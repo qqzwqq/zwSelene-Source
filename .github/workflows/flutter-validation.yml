@@ -78,7 +78,7 @@ jobs:
             echo "::group::Signing certificate: $(basename "$apk")"
             CERT_OUTPUT="$("$APKSIGNER" verify --print-certs "$apk" 2>&1)"
             printf '%s\n' "$CERT_OUTPUT"
-            ACTUAL_CERT_SHA256="$(printf '%s\n' "$CERT_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}' | tr -d ':')"
+            ACTUAL_CERT_SHA256="$(printf '%s\n' "$CERT_OUTPUT" | awk -F': ' '/certificate SHA-256 digest:/ {print tolower($NF); exit}' | tr -d ':')"
             if [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::Unexpected signing certificate for $(basename "$apk"). Expected Selene keystore SHA-256 fingerprint."
               exit 1
