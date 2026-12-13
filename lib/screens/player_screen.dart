@@ -328,7 +328,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 将 playTime 转换为 Duration 并传递给 updateVideoUrl
     final startAt = playTime > 0 ? Duration(seconds: playTime) : null;
     _resumeStartAt = startAt;
-    updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: null);
+    updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: startAt);
     _scrollToCurrentEpisode();
   }
 
