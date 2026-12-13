@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
@@ -1437,7 +1437,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 children: [
                   Text(message),
                   const SizedBox(height: 14),
-                  LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0)),
+                  LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0).toDouble()),
                   const SizedBox(height: 8),
                   Text(value <= 0 ? '正在获取视频时长...' : '${(value * 100).toStringAsFixed(1)}%'),
                   Text('已完成 $completed / ${result.length} 集'),
@@ -1465,7 +1465,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           episode: episodeLabel,
           duration: Duration.zero,
           onProgress: (value) {
-            progress.value = ((completed + value) / result.length).clamp(0.0, 1.0);
+            progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
           },
           onStatus: (message) => status.value = '$episodeLabel：$message',
         );
