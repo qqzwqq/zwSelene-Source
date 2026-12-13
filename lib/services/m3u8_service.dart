@@ -8,8 +8,8 @@ class M3U8Service {
 
   M3U8Service() {
     // 配置 Dio
-    _dio.options.connectTimeout = const Duration(seconds: 10);
-    _dio.options.receiveTimeout = const Duration(seconds: 30);
+    _dio.options.connectTimeout = const Duration(seconds: 4);
+    _dio.options.receiveTimeout = const Duration(seconds: 6);
     _dio.options.headers = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
       'Accept': '*/*',
