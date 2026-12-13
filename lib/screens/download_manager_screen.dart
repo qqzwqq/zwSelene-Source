@@ -1,8 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import 'local_download_player_screen.dart';
 import 'package:path_provider/path_provider.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
@@ -76,7 +75,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   Future<void> _play(_DownloadEntry entry) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _DownloadedVideoPlayer(file: entry.file),
+        builder: (_) => LocalDownloadPlayerScreen(
+          path: entry.file.path,
+          title: entry.name,
+        ),
       ),
     );
   }
@@ -167,58 +169,3 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 }
 
-class _DownloadedVideoPlayer extends StatefulWidget {
-  const _DownloadedVideoPlayer({required this.file});
-
-  final File file;
-
-  @override
-  State<_DownloadedVideoPlayer> createState() => _DownloadedVideoPlayerState();
-}
-
-class _DownloadedVideoPlayerState extends State<_DownloadedVideoPlayer> {
-  late final Player _player;
-  late final VideoController _controller;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _player = Player();
-    _controller = VideoController(_player);
-    _openFile();
-  }
-
-  Future<void> _openFile() async {
-    try {
-      await _player.open(Media(widget.file.path));
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    }
-  }
-
-  @override
-  void dispose() {
-    _player.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.file.uri.pathSegments.last, maxLines: 1, overflow: TextOverflow.ellipsis)),
-      backgroundColor: Colors.black,
-      body: Center(
-        child: _error != null
-            ? Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text('无法播放此下载文件：$_error', style: const TextStyle(color: Colors.white)),
-              )
-            : AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Video(controller: _controller),
-              ),
-      ),
-    );
-  }
-}
