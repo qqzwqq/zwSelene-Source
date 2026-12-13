@@ -36,6 +36,8 @@ class VideoDownloadService {
     final output = File(
       '${directory.path}/${safeTitle}_${safeEpisode}_$timestamp.mp4',
     );
+    // 先写入临时文件，只有完整封装成功后才显示为已完成下载。
+    final temporaryOutput = File('${output.path}.part');
 
     final command = StringBuffer()
       ..write('-y ')
@@ -52,7 +54,7 @@ class VideoDownloadService {
       ..write('-i "${_escapeDoubleQuotes(url)}" ')
       ..write('-map 0:v:0? -map 0:a? ')
       ..write('-c copy -movflags +faststart -f mp4 ')
-      ..write('"${_escapeDoubleQuotes(output.path)}"');
+      ..write('"${_escapeDoubleQuotes(temporaryOutput.path)}"');
 
     var backgroundExecutionEnabled = false;
     if (Platform.isAndroid) {
@@ -75,17 +77,21 @@ class VideoDownloadService {
     }
 
     final completer = Completer<String>();
+    var totalDurationMs = duration.inMilliseconds;
     onStatus?.call('正在连接视频源...');
     final session = await FFmpegKit.executeAsync(
       command.toString(),
       (session) async {
         final returnCode = await session.getReturnCode();
         if (ReturnCode.isSuccess(returnCode)) {
-          if (await output.exists() && await output.length() > 0) {
+          if (await temporaryOutput.exists() && await temporaryOutput.length() > 0) {
+            // 原子重命名，下载管理只会看到完整文件。
+            if (await output.exists()) await output.delete();
+            final completedFile = await temporaryOutput.rename(output.path);
             onProgress?.call(1);
             onStatus?.call('MP4 封装完成');
             if (!completer.isCompleted) {
-              completer.complete(output.path);
+              completer.complete(completedFile.path);
             }
           } else if (!completer.isCompleted) {
             completer.completeError(StateError('下载结束但 MP4 文件为空'));
@@ -109,6 +115,13 @@ class VideoDownloadService {
         final message = log.getMessage().trim();
         if (message.isEmpty) return;
         final lower = message.toLowerCase();
+        final durationMatch = RegExp(r'Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}(?:\\.\\d+)?)').firstMatch(message);
+        if (durationMatch != null && totalDurationMs <= 0) {
+          final hours = int.tryParse(durationMatch.group(1)!) ?? 0;
+          final minutes = int.tryParse(durationMatch.group(2)!) ?? 0;
+          final seconds = double.tryParse(durationMatch.group(3)!) ?? 0;
+          totalDurationMs = ((hours * 3600 + minutes * 60 + seconds) * 1000).round();
+        }
         if (lower.contains('opening') || lower.contains('http')) {
           onStatus?.call('正在连接视频源...');
         } else if (lower.contains('input #') ||
@@ -125,11 +138,9 @@ class VideoDownloadService {
       },
       (statistics) {
         onStatus?.call('正在下载并封装 MP4...');
-        if (duration > Duration.zero) {
+        if (totalDurationMs > 0) {
           final elapsed = statistics.getTime().toDouble();
-          final value = (elapsed / duration.inMilliseconds)
-              .clamp(0.0, 0.99)
-              .toDouble();
+          final value = (elapsed / totalDurationMs).clamp(0.0, 0.99).toDouble();
           onProgress?.call(value);
         }
       },
@@ -145,8 +156,8 @@ class VideoDownloadService {
         },
       );
     } catch (_) {
-      if (await output.exists()) {
-        await output.delete();
+      if (await temporaryOutput.exists()) {
+        await temporaryOutput.delete();
       }
       rethrow;
     } finally {
