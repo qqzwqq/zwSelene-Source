@@ -56,9 +56,11 @@ class _LocalDownloadPlayerScreenState extends State<LocalDownloadPlayerScreen> {
         throw const FileSystemException('下载文件为空，无法播放');
       }
 
-      // media_kit 在 Android 使用随 media_kit_libs_video 打包的原生播放器解码 MP4。
-      // Media 支持本地文件绝对路径，不需要把文件复制到公共存储目录。
-      await _player.open(Media(file.path), play: true);
+      // Convert the native path to an explicit file:// URI. This avoids drive-letter,
+      // backslash, spaces, and non-ASCII path parsing differences on Windows.
+      // The URI also works for app-private local files on Android.
+      final fileUri = Uri.file(file.path).toString();
+      await _player.open(Media(fileUri), play: true);
       if (mounted) setState(() => _loading = false);
     } catch (error) {
       if (mounted) {
