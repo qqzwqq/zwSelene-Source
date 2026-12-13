@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:io' show File, Platform;
 import 'package:flutter/material.dart';
@@ -1420,6 +1421,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final failures = <String>[];
     final progress = ValueNotifier<double>(0);
     final status = ValueNotifier<String>('准备下载...');
+    var downloadDialogVisible = true;
+    Timer? minimizeDownloadTimer;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -1448,6 +1451,19 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              downloadDialogVisible = false;
+              minimizeDownloadTimer?.cancel();
+              Navigator.of(dialogContext).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('下载已转入后台，可继续观看视频')),
+              );
+            },
+            child: const Text('最小化，继续观看'),
+          ),
+        ],
       ),
     );
     for (final index in result) {
@@ -1483,8 +1499,24 @@ class _PlayerScreenState extends State<PlayerScreen>
           headers: downloadHeaders,
           onProgress: (value) {
             progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
+            if (value > 0) minimizeDownloadTimer?.cancel();
           },
-          onStatus: (message) => status.value = '$episodeLabel：$message',
+          onStatus: (message) {
+            status.value = '$episodeLabel：$message';
+            // 部分源不返回总时长，进度会一直为 0；短暂显示状态后自动收起弹窗，下载继续执行。
+            if (message.contains('正在下载并封装 MP4') &&
+                progress.value <= 0 &&
+                minimizeDownloadTimer == null) {
+              minimizeDownloadTimer = Timer(const Duration(seconds: 3), () {
+                if (!mounted || !downloadDialogVisible) return;
+                downloadDialogVisible = false;
+                Navigator.of(context, rootNavigator: true).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('视频时长暂不可用，下载将在后台继续，可继续观看')),
+                );
+              });
+            }
+          },
         );
         // 文件由下载服务保存在应用的 SeleneDownloads 目录，不依赖相册权限。
         if (await File(path).exists() && await File(path).length() > 0) {
@@ -1500,8 +1532,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         progress.value = completed / result.length;
       }
     }
-    if (mounted && Navigator.of(context, rootNavigator: true).canPop()) {
+    minimizeDownloadTimer?.cancel();
+    if (mounted && downloadDialogVisible &&
+        Navigator.of(context, rootNavigator: true).canPop()) {
       Navigator.of(context, rootNavigator: true).pop();
+      downloadDialogVisible = false;
     }
     progress.dispose();
     status.dispose();
