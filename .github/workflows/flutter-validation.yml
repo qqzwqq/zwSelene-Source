@@ -1,6 +1,7 @@
 name: Flutter validation
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - feature-home-recommend-update-download
@@ -31,7 +32,7 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
       - name: Prepare Selene Android release signing key
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.SELENE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SELENE_STORE_PASSWORD }}
@@ -59,10 +60,10 @@ jobs:
       - name: Build Android debug APK
         run: flutter build apk --debug --no-pub
       - name: Build Android release APKs
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         run: flutter build apk --release --split-per-abi --no-pub
       - name: Verify and report APK signing certificates
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -94,7 +95,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload Android release APKs
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: Selene-Android-Release-APKs
