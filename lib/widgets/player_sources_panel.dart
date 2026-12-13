@@ -93,7 +93,7 @@ class _PlayerSourcesPanelState extends State<PlayerSourcesPanel>
   }
 
   double _speedValue(String value) {
-    final match = RegExp(r'([0-9]+(?:\\.[0-9]+)?)\\s*(MB|KB)\\s*/?s',
+    final match = RegExp(r'([0-9]+(?:\.[0-9]+)?)\s*(MB|KB)\s*/?s',
             caseSensitive: false)
         .firstMatch(value);
     if (match == null) return -1;
