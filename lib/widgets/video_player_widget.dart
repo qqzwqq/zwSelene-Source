@@ -313,6 +313,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     final previousChange = _dataSourceChangeQueue;
     final completion = Completer<void>();
     _dataSourceChangeQueue = completion.future;
+    var keepQueueUntilOpenCompletes = false;
     try {
       await previousChange;
       if (_playerDisposed || generation != _dataSourceGeneration) return;
@@ -340,6 +341,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       } on TimeoutException {
         // Future.timeout 不会取消 media_kit 的原生 open。不能在原生操作仍运行时
         // 释放队列，否则下一次切源会与这次 open 并发，导致播放器卡死或失去响应。
+        keepQueueUntilOpenCompletes = true;
         openOperation.then<void>(
           (_) {
             if (!completion.isCompleted) completion.complete();
@@ -371,10 +373,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         widget.onReady?.call();
       }
     } finally {
-      // 超时场景下由底层 openOperation 完成回调释放队列。
-      if (!completion.isCompleted &&
-          !(_playerDisposed && _dataSourceGeneration < generation)) {
-        // 普通成功/失败路径在此释放；超时路径已提前安排释放回调。
+      // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
+      if (!keepQueueUntilOpenCompletes && !completion.isCompleted) {
         completion.complete();
       }
     }
