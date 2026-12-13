@@ -59,9 +59,10 @@ android {
                 null
             }
             
-            // Enable R8 code shrinking, obfuscation, and optimization
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep media_kit's Android JNI/native player entry points intact.
+            // R8's aggressive shrinking/renaming can break native player initialization.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
