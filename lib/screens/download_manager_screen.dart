@@ -1,7 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
@@ -34,25 +35,27 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _loadFiles() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final directory = await _downloadDirectory();
+      final entries = <File>[];
       if (await directory.exists()) {
-        final entries = await directory
-            .list()
-            .where((entity) => entity is File && entity.path.toLowerCase().endsWith('.mp4'))
-            .cast<File>()
-            .toList();
-        entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-        if (mounted) {
-          setState(() => _files = entries.map(_DownloadEntry.new).toList());
+        await for (final entity in directory.list(followLinks: false)) {
+          if (entity is File &&
+              entity.path.toLowerCase().endsWith('.mp4') &&
+              !entity.path.toLowerCase().endsWith('.part')) {
+            final length = await entity.length();
+            if (length > 0) entries.add(entity);
+          }
         }
-      } else if (mounted) {
-        setState(() => _files = []);
       }
+      entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+      if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -61,9 +64,21 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   String _formatSize(int bytes) {
-    if (bytes >= 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
     return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  Future<void> _play(_DownloadEntry entry) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _DownloadedVideoPlayer(file: entry.file),
+      ),
+    );
   }
 
   Future<void> _delete(_DownloadEntry entry) async {
@@ -97,14 +112,33 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('下载管理'),
-        actions: [IconButton(onPressed: _loadFiles, icon: const Icon(Icons.refresh))],
+        actions: [
+          IconButton(
+            tooltip: '刷新下载列表',
+            onPressed: _loading ? null : _loadFiles,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
               ? Center(child: Text('读取下载目录失败：$_error'))
               : _files.isEmpty
-                  ? const Center(child: Text('还没有已完成的视频下载'))
+                  ? RefreshIndicator(
+                      onRefresh: _loadFiles,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: const [
+                          SizedBox(height: 180),
+                          Icon(Icons.download_for_offline_outlined, size: 54),
+                          SizedBox(height: 12),
+                          Center(child: Text('还没有已完成的视频下载')),
+                          SizedBox(height: 8),
+                          Center(child: Text('下载完成的 MP4 会保存在应用本地目录', style: TextStyle(fontSize: 12))),
+                        ],
+                      ),
+                    )
                   : RefreshIndicator(
                       onRefresh: _loadFiles,
                       child: ListView.separated(
@@ -119,7 +153,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                             leading: const CircleAvatar(child: Icon(Icons.movie)),
                             title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
                             subtitle: Text('${_formatSize(size)} · ${modified.toLocal()}'),
-                            onTap: () => OpenFilex.open(entry.file.path),
+                            onTap: () => _play(entry),
                             trailing: IconButton(
                               tooltip: '删除',
                               icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
@@ -129,6 +163,62 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                         },
                       ),
                     ),
+    );
+  }
+}
+
+class _DownloadedVideoPlayer extends StatefulWidget {
+  const _DownloadedVideoPlayer({required this.file});
+
+  final File file;
+
+  @override
+  State<_DownloadedVideoPlayer> createState() => _DownloadedVideoPlayerState();
+}
+
+class _DownloadedVideoPlayerState extends State<_DownloadedVideoPlayer> {
+  late final Player _player;
+  late final VideoController _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player();
+    _controller = VideoController(_player);
+    _openFile();
+  }
+
+  Future<void> _openFile() async {
+    try {
+      await _player.open(Media(widget.file.path));
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.file.uri.pathSegments.last, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      backgroundColor: Colors.black,
+      body: Center(
+        child: _error != null
+            ? Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text('无法播放此下载文件：$_error', style: const TextStyle(color: Colors.white)),
+              )
+            : AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Video(controller: _controller),
+              ),
+      ),
     );
   }
 }
