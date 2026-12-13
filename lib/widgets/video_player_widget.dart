@@ -146,8 +146,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   bool _isPipMode = false;
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
-  int _sourceSwitchGeneration = 0;
-  Future<void> _sourceSwitchQueue = Future<void>.value();
 
   @override
   void initState() {
