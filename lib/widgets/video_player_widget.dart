@@ -218,6 +218,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         setState(() {
           _isLoadingVideo = false;
         });
+        // 通知页面层关闭切换蒙版；失败时不能触发 onReady 或恢复进度 seek。
+        widget.onPlaybackError?.call();
       }
     }
   }
@@ -369,8 +371,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
       if (mounted && generation == _dataSourceGeneration) {
         setState(() => _isLoadingVideo = false);
-        // Ensure the screen-level switch overlay is dismissed on a failed open.
-        widget.onReady?.call();
+        // 失败只关闭切换蒙版，不应触发成功回调或执行恢复进度 seek。
+        widget.onPlaybackError?.call();
       }
     } finally {
       // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
