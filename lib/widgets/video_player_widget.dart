@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
+import 'package:gal/gal.dart';
+import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
 import 'video_player_surface.dart';
@@ -15,6 +17,7 @@ class VideoPlayerWidget extends StatefulWidget {
   final VoidCallback? onBackPressed;
   final Function(VideoPlayerWidgetController)? onControllerCreated;
   final VoidCallback? onReady;
+  final VoidCallback? onPlaybackError;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
@@ -37,6 +40,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onBackPressed,
     this.onControllerCreated,
     this.onReady,
+    this.onPlaybackError,
     this.onNextEpisode,
     this.onVideoCompleted,
     this.onPause,
@@ -131,6 +135,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   String? _currentUrl;
   Map<String, String>? _currentHeaders;
   final List<VoidCallback> _progressListeners = [];
+  DateTime _lastProgressListenerUpdate =
+      DateTime.fromMillisecondsSinceEpoch(0);
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completedSubscription;
@@ -140,6 +146,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   VoidCallback? _exitWebFullscreenCallback;
   final Pip _pip = Pip();
   bool _isPipMode = false;
+  Future<void> _dataSourceChangeQueue = Future<void>.value();
+  int _dataSourceGeneration = 0;
 
   @override
   void initState() {
@@ -210,6 +218,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         setState(() {
           _isLoadingVideo = false;
         });
+        // 通知页面层关闭切换蒙版；失败时不能触发 onReady 或恢复进度 seek。
+        widget.onPlaybackError?.call();
       }
     }
   }
@@ -224,6 +234,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _durationSubscription?.cancel();
 
     _positionSubscription = _player!.stream.position.listen((_) {
+      // media_kit 的 position 事件可能远高于 UI 和播放记录所需频率。
+      // 播放记录每 10 秒才可能保存一次，因此每 2 秒通知一次即可，
+      // 避免每帧遍历页面回调给主线程增加负担。
+      final now = DateTime.now();
+      if (now.difference(_lastProgressListenerUpdate) <
+          const Duration(seconds: 2)) {
+        return;
+      }
+      _lastProgressListenerUpdate = now;
       for (final listener in List<VoidCallback>.from(_progressListeners)) {
         try {
           listener();
@@ -287,26 +306,31 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     Duration? startAt,
     Map<String, String>? headers,
   }) async {
-    if (_playerDisposed) {
-      return;
-    }
+    if (_playerDisposed) return;
+
+    final generation = ++_dataSourceGeneration;
     _currentUrl = url;
-    if (headers != null) {
-      _currentHeaders = headers;
-    }
+    if (headers != null) _currentHeaders = headers;
 
-    if (_player == null) {
-      await _initializePlayer();
-      return;
-    }
-
-    setState(() {
-      _isLoadingVideo = true;
-    });
-
+    final previousChange = _dataSourceChangeQueue;
+    final completion = Completer<void>();
+    _dataSourceChangeQueue = completion.future;
+    var keepQueueUntilOpenCompletes = false;
     try {
+      await previousChange;
+      if (_playerDisposed || generation != _dataSourceGeneration) return;
+
+      if (_player == null) {
+        await _initializePlayer();
+        return;
+      }
+
+      if (mounted) {
+        setState(() => _isLoadingVideo = true);
+      }
+
       final currentSpeed = _player!.state.rate;
-      await _player!.open(
+      final openOperation = _player!.open(
         Media(
           url,
           start: startAt,
@@ -314,21 +338,46 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         ),
         play: true,
       );
+      try {
+        await openOperation.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        // Future.timeout 不会取消 media_kit 的原生 open。不能在原生操作仍运行时
+        // 释放队列，否则下一次切源会与这次 open 并发，导致播放器卡死或失去响应。
+        keepQueueUntilOpenCompletes = true;
+        openOperation.then<void>(
+          (_) {
+            if (!completion.isCompleted) completion.complete();
+          },
+          onError: (Object _, StackTrace __) {
+            if (!completion.isCompleted) completion.complete();
+          },
+        );
+        rethrow;
+      }
+
+      if (_playerDisposed || generation != _dataSourceGeneration) return;
       _playbackSpeed.value = currentSpeed;
       await _player!.setRate(currentSpeed);
-      if (mounted) {
+      if (mounted && generation == _dataSourceGeneration) {
         setState(() {
           _hasCompleted = false;
-          // _isLoadingVideo = false;
-        });
-      }
-      // widget.onReady?.call();
-    } catch (error) {
-      debugPrint('VideoPlayerWidget: error while changing source $error');
-      if (mounted) {
-        setState(() {
           _isLoadingVideo = false;
         });
+        // 成功打开新媒体后主动通知页面层，避免仅依赖 duration 流变化
+        // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
+        widget.onReady?.call();
+      }
+    } catch (error, stackTrace) {
+      debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
+      if (mounted && generation == _dataSourceGeneration) {
+        setState(() => _isLoadingVideo = false);
+        // 失败只关闭切换蒙版，不应触发成功回调或执行恢复进度 seek。
+        widget.onPlaybackError?.call();
+      }
+    } finally {
+      // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
+      if (!keepQueueUntilOpenCompletes && !completion.isCompleted) {
+        completion.complete();
       }
     }
   }
@@ -470,6 +519,130 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     super.dispose();
   }
 
+  Future<void> _downloadCurrentVideo(Duration duration) async {
+    final url = _currentUrl?.trim() ?? '';
+    if (url.isEmpty || widget.live) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('当前视频暂不支持下载')),
+      );
+      return;
+    }
+    if (!Platform.isAndroid) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('视频下载目前仅支持 Android')),
+      );
+      return;
+    }
+
+    final downloadDuration = duration > Duration.zero
+        ? duration
+        : (_player?.state.duration ?? Duration.zero);
+    final progress = ValueNotifier<double>(0);
+    final status = ValueNotifier<String>('正在连接视频源...');
+    String? downloadedFilePath;
+    final dialogFuture = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF202020),
+        title: const Text('下载 MP4 视频', style: TextStyle(color: Colors.white)),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: value > 0 ? value : null,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+              const SizedBox(height: 14),
+              ValueListenableBuilder<String>(
+                valueListenable: status,
+                builder: (context, value, _) => Text(
+                  value,
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ),
+              const SizedBox(height: 6),
+              ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (context, value, _) => Text(
+                  value > 0 ? '${(value * 100).round()}%' : '正在读取视频时长并下载...',
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    var dialogClosed = false;
+    void closeDialog() {
+      if (!dialogClosed && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogClosed = true;
+      }
+    }
+
+    try {
+      final episode = widget.currentEpisodeIndex == null
+          ? '视频'
+          : '第${widget.currentEpisodeIndex! + 1}集';
+      final outputPath = await VideoDownloadService.download(
+        url: url,
+        title: widget.videoTitle ?? 'Selene视频',
+        episode: episode,
+        headers: _currentHeaders,
+        duration: downloadDuration,
+        onStatus: (value) {
+          status.value = value;
+        },
+        onProgress: (value) {
+          progress.value = value;
+          status.value = '正在下载并封装 MP4...';
+        },
+      );
+
+      downloadedFilePath = outputPath;
+      status.value = '下载完成，正在保存到相册...';
+      if (!await Gal.hasAccess(toAlbum: true)) {
+        await Gal.requestAccess(toAlbum: true);
+      }
+      await Gal.putVideo(outputPath, album: 'Selene');
+
+      // Keep the app-private MP4 copy so it remains visible in Download Manager.
+      closeDialog();
+      await dialogFuture;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('$episode 已保存到相册「Selene」')),
+        );
+      }
+    } catch (error) {
+      closeDialog();
+      await dialogFuture;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(downloadedFilePath == null
+                ? '视频下载失败：$error'
+                : '保存到相册失败：$error\nMP4 文件仍保存在：$downloadedFilePath'),
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      progress.dispose();
+      status.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -524,6 +697,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onSetSpeed: _setPlaybackSpeed,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
+                        onDownload: () => _downloadCurrentVideo(
+                          _player?.state.duration ?? Duration.zero,
+                        ),
                       );
               },
             )

@@ -27,7 +27,7 @@ android {
         applicationId = "org.moontechlab.selene"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -35,33 +35,34 @@ android {
 
     val keystorePropertiesFile = rootProject.file("key.properties")
     val hasSigningConfig = keystorePropertiesFile.exists()
+    val signingProperties = Properties().apply {
+        if (hasSigningConfig) load(FileInputStream(keystorePropertiesFile))
+    }
 
     signingConfigs {
-        if (hasSigningConfig) {
-            create("release") {
-                val properties = Properties()
-                properties.load(FileInputStream(keystorePropertiesFile))
-                
-                storeFile = file(properties.getProperty("storeFile")!!)
-                storePassword = properties.getProperty("storePassword")
-                keyAlias = properties.getProperty("keyAlias")
-                keyPassword = properties.getProperty("keyPassword")
+        create("release") {
+            if (hasSigningConfig) {
+                storeFile = file(signingProperties.getProperty("storeFile")!!)
+                storePassword = signingProperties.getProperty("storePassword")
+                keyAlias = signingProperties.getProperty("keyAlias")
+                keyPassword = signingProperties.getProperty("keyPassword")
             }
         }
     }
 
     buildTypes {
         release {
-            if (hasSigningConfig) {
-                signingConfig = signingConfigs.getByName("release")
+            // Never silently sign a Release APK with the ephemeral CI debug key.
+            signingConfig = if (hasSigningConfig) {
+                signingConfigs.getByName("release")
             } else {
-                // Fallback to debug signing for local development
-                signingConfig = signingConfigs.getByName("debug")
+                null
             }
             
-            // Enable R8 code shrinking, obfuscation, and optimization
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep media_kit's Android JNI/native player entry points intact.
+            // R8's aggressive shrinking/renaming can break native player initialization.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

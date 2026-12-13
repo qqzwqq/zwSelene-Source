@@ -16,6 +16,7 @@ class MobilePlayerControls extends StatefulWidget {
   final Function(bool) onFullscreenChange;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onPause;
+  final VoidCallback? onDownload;
   final String videoUrl;
   final bool isLastEpisode;
   final bool isLoadingVideo;
@@ -40,6 +41,7 @@ class MobilePlayerControls extends StatefulWidget {
     required this.onFullscreenChange,
     this.onNextEpisode,
     this.onPause,
+    this.onDownload,
     required this.videoUrl,
     this.isLastEpisode = false,
     this.isLoadingVideo = false,
@@ -80,6 +82,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
   Timer? _brightnessHideTimer;
   Timer? _timeUpdateTimer;
   String _currentTime = '';
+  DateTime _lastPositionUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -136,10 +139,16 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
     }));
 
     _subscriptions.add(widget.player.stream.position.listen((_) {
-      if (!mounted) return;
-      if (_controlsVisible && !_isSeekingViaSwipe) {
-        setState(() {});
+      if (!mounted || !_controlsVisible || _isSeekingViaSwipe) return;
+      // 播放器的位置流可能每秒触发数十次；限制控制栏重建频率，
+      // 避免每一帧都重建整套手势层和控制按钮。
+      final now = DateTime.now();
+      if (now.difference(_lastPositionUiUpdate) <
+          const Duration(seconds: 1)) {
+        return;
       }
+      _lastPositionUiUpdate = now;
+      setState(() {});
     }));
 
     _subscriptions.add(widget.player.stream.completed.listen((_) {
@@ -1155,14 +1164,21 @@ class _MobileVideoProgressBarState extends State<_MobileVideoProgressBar> {
   double _dragValue = 0.0;
   bool _isSeeking = false; // 新增：标记是否正在 seek
   StreamSubscription<Duration>? _positionSubscription;
+  DateTime _lastPositionUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
     _positionSubscription = widget.player.stream.position.listen((_) {
-      if (mounted && !_isDragging && !_isSeeking) {
-        setState(() {});
+      if (!mounted || _isDragging || _isSeeking) return;
+      // 进度条无需跟随每一帧刷新，500ms 更新一次足够平滑且显著减少重绘。
+      final now = DateTime.now();
+      if (now.difference(_lastPositionUiUpdate) <
+          const Duration(milliseconds: 500)) {
+        return;
       }
+      _lastPositionUiUpdate = now;
+      setState(() {});
     });
   }
 

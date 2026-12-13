@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
 import '../widgets/video_player_surface.dart';
 import '../widgets/video_player_widget.dart';
 import '../widgets/video_card.dart';
@@ -14,6 +16,8 @@ import '../models/search_result.dart';
 import '../models/douban_movie.dart';
 import '../models/play_record.dart';
 import '../services/page_cache_service.dart';
+import '../services/video_download_service.dart';
+import '../services/download_task_registry.dart';
 import '../widgets/switch_loading_overlay.dart';
 import '../widgets/dlna_player.dart';
 import '../widgets/dlna_device_dialog.dart';
@@ -90,6 +94,8 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   // VideoPlayerWidget 的控制器
   VideoPlayerWidgetController? _videoPlayerController;
+  String? _pendingVideoUrl;
+  Duration? _pendingVideoStartAt;
 
   // 收藏状态
   bool _isFavorite = false;
@@ -326,7 +332,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 将 playTime 转换为 Duration 并传递给 updateVideoUrl
     final startAt = playTime > 0 ? Duration(seconds: playTime) : null;
     _resumeStartAt = startAt;
-    updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: null);
+    updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: startAt);
     _scrollToCurrentEpisode();
   }
 
@@ -363,8 +369,15 @@ class _PlayerScreenState extends State<PlayerScreen>
               .key;
     }
 
-    // 如果豆瓣ID发生变化且有效，获取豆瓣详情
-    if (videoDoubanID != oldVideoDoubanID && videoDoubanID > 0) {
+    // 每次切换影片/播放源后都确保豆瓣详情可用。
+    // 不能只在 ID 变化时请求：页面复用、首次数据补齐或上次请求失败时，
+    // ID 可能相同但 doubanDetails 仍为空，导致相关推荐区域一直不显示。
+    if (videoDoubanID > 0) {
+      if (videoDoubanID != oldVideoDoubanID || doubanDetails == null) {
+        _fetchDoubanDetails();
+      }
+    } else {
+      doubanDetails = null;
       _fetchDoubanDetails();
     }
 
@@ -376,36 +389,87 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  /// 获取豆瓣详情数据
+  int _recommendationsGeneration = 0;
+  List<DoubanRecommendItem> _fallbackRecommends = [];
+
+  /// 获取豆瓣详情；当源没有豆瓣 ID 或详情未返回相关推荐时，使用热门内容兜底。
   Future<void> _fetchDoubanDetails() async {
-    if (videoDoubanID <= 0) {
+    final generation = ++_recommendationsGeneration;
+    final requestDoubanId = videoDoubanID > 0 ? videoDoubanID.toString() : '';
+
+    if (requestDoubanId.isEmpty) {
       doubanDetails = null;
+      await _loadFallbackRecommendations(generation);
       return;
     }
 
     try {
-      final requestDoubanId = videoDoubanID.toString();
       final response = await DoubanService.getDoubanDetails(
         context,
         doubanId: requestDoubanId,
       );
-      if (!mounted || videoDoubanID.toString() != requestDoubanId) return;
+      if (!mounted ||
+          generation != _recommendationsGeneration ||
+          videoDoubanID.toString() != requestDoubanId) {
+        return;
+      }
 
       if (response.success && response.data != null) {
         setState(() {
           doubanDetails = response.data;
-          // 如果当前视频描述为空或是"暂无简介"，使用豆瓣的描述
+          _fallbackRecommends = [];
           if ((videoDesc.isEmpty || videoDesc == '暂无简介') &&
               response.data!.summary != null &&
               response.data!.summary!.isNotEmpty) {
             videoDesc = response.data!.summary!;
           }
         });
+        if (response.data!.recommends.isEmpty) {
+          await _loadFallbackRecommendations(generation);
+        }
       } else {
-        print('获取豆瓣详情失败: ${response.message}');
+        debugPrint('获取豆瓣详情失败（豆瓣ID: $requestDoubanId）: ${response.message}');
+        if (mounted && generation == _recommendationsGeneration) {
+          setState(() => doubanDetails = null);
+          await _loadFallbackRecommendations(generation);
+        }
       }
     } catch (e) {
-      print('获取豆瓣详情异常: $e');
+      debugPrint('获取豆瓣详情异常: $e');
+      if (mounted && generation == _recommendationsGeneration) {
+        setState(() => doubanDetails = null);
+        await _loadFallbackRecommendations(generation);
+      }
+    }
+  }
+
+  Future<void> _loadFallbackRecommendations(int generation) async {
+    try {
+      final response = await DoubanService.getHotMovies(
+        context,
+        pageLimit: 12,
+      );
+      if (!mounted || generation != _recommendationsGeneration) return;
+
+      final currentTitle = videoTitle.trim().toLowerCase();
+      final items = (response.success ? response.data : null) ?? [];
+      final recommends = items
+          .where((movie) =>
+              movie.id.isNotEmpty &&
+              movie.title.trim().isNotEmpty &&
+              movie.title.trim().toLowerCase() != currentTitle)
+          .take(6)
+          .map((movie) => DoubanRecommendItem(
+                id: movie.id,
+                title: movie.title,
+                poster: movie.poster,
+                rate: movie.rate,
+              ))
+          .toList();
+
+      setState(() => _fallbackRecommends = recommends);
+    } catch (e) {
+      debugPrint('加载推荐兜底数据失败: $e');
     }
   }
 
@@ -652,41 +716,53 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   /// 动态更新视频数据源
-  Future<void> updateVideoUrl(String newUrl, {Duration? startAt}) async {
-    print("newUrl: $newUrl, startAt: $startAt");
-    try {
-      // 获取 M3U8 代理 URL
-      final m3u8ProxyUrl = await UserDataService.getM3u8ProxyUrl();
+  int _playUrlRequestId = 0;
 
-      // 如果代理 URL 不为空，则将 newUrl encode 后拼接到代理 URL 后面
+  Future<void> updateVideoUrl(String newUrl, {Duration? startAt}) async {
+    final requestId = ++_playUrlRequestId;
+    debugPrint('切换播放地址请求 #$requestId');
+    try {
+      final m3u8ProxyUrl = await UserDataService.getM3u8ProxyUrl();
+      if (!mounted || requestId != _playUrlRequestId) return;
+
       String finalUrl = newUrl;
       if (m3u8ProxyUrl.isNotEmpty) {
-        final encodedUrl = Uri.encodeComponent(newUrl);
-        finalUrl = '$m3u8ProxyUrl$encodedUrl';
-        print("使用 M3U8 代理: $finalUrl");
+        finalUrl = '$m3u8ProxyUrl${Uri.encodeComponent(newUrl)}';
       }
 
       if (_isCasting) {
-        // 构建标题：{title} - {第 x 集} - {sourceName}
-        // 如果总集数为 1，则不显示集数
         final sourceName = currentDetail?.sourceName ?? currentSource;
-        String formattedTitle;
-        if (totalEpisodes > 1) {
-          final episodeNumber = currentEpisodeIndex + 1;
-          formattedTitle = '$videoTitle - 第 $episodeNumber 集 - $sourceName';
-        } else {
-          formattedTitle = '$videoTitle - $sourceName';
-        }
-        // 投屏状态：调用 DLNA 播放器的 updateVideoUrl
-        _dlnaPlayerController?.updateVideoUrl(finalUrl, formattedTitle,
-            startAt: startAt);
+        final formattedTitle = totalEpisodes > 1
+            ? '$videoTitle - 第 ${currentEpisodeIndex + 1} 集 - $sourceName'
+            : '$videoTitle - $sourceName';
+        _dlnaPlayerController?.updateVideoUrl(
+          finalUrl,
+          formattedTitle,
+          startAt: startAt,
+        );
       } else {
-        // 本地播放：根据设备类型调用对应播放器的 updateDataSource
-        await _videoPlayerController?.updateDataSource(finalUrl,
-            startAt: startAt);
+        final controller = _videoPlayerController;
+        if (controller == null) {
+          // 首次打开页面时播放器控制器可能尚未创建，暂存地址，避免丢失首次播放请求。
+          _pendingVideoUrl = finalUrl;
+          _pendingVideoStartAt = startAt;
+          debugPrint('播放器控制器尚未就绪，已暂存首次播放地址');
+          return;
+        }
+        await controller.updateDataSource(
+          finalUrl,
+          startAt: startAt,
+        );
       }
-    } catch (e) {
-      // 静默处理错误
+    } catch (error, stackTrace) {
+      debugPrint('更新播放地址失败（请求 #$requestId）：$error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted && requestId == _playUrlRequestId) {
+        setState(() {
+          _showSwitchLoadingOverlay = false;
+        });
+        _showToast('切换播放源失败，请重试');
+      }
     }
   }
 
@@ -712,6 +788,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     } else {
       return _videoPlayerController?.currentPosition;
     }
+  }
+
+  void _onVideoPlayerError() {
+    if (!mounted) return;
+    setState(() {
+      _showSwitchLoadingOverlay = false;
+    });
   }
 
   /// 处理视频播放器 ready 事件
@@ -972,28 +1055,30 @@ class _PlayerScreenState extends State<PlayerScreen>
       _isEpisodesReversed = false;
     });
 
-    // 删除之前的播放记录（如果源发生了变化）
+    // 先更新界面并启动新源，避免等待历史记录写入导致换源卡住。
+    setInfosByDetail(newSource);
+    _checkFavoriteStatus();
+
+    // 不同源的集数可能不同，切换时将索引限制在有效范围内。
+    if (newSource.episodes.isEmpty) {
+      setState(() {
+        _showSwitchLoadingOverlay = false;
+      });
+      _showToast('该播放源没有可播放的剧集');
+      return;
+    }
+    final safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
+    startPlay(safeEpisodeIndex, currentProgress);
+
+    // 删除旧记录放到后台执行，不阻塞播放器切源。
     if (oldSource.isNotEmpty &&
         oldID.isNotEmpty &&
         (oldSource != newSource.source || oldID != newSource.id)) {
-      try {
-        await PageCacheService().deletePlayRecord(oldSource, oldID, context);
-        if (!mounted) return;
-        debugPrint('删除旧源播放记录: $oldSource+$oldID');
-      } catch (e) {
-        debugPrint('删除旧源播放记录失败: $e');
-        if (!mounted) return;
-      }
+      PageCacheService()
+          .deletePlayRecord(oldSource, oldID, context)
+          .then((_) => debugPrint('已清理旧源播放记录'))
+          .catchError((error) => debugPrint('清理旧源播放记录失败: $error'));
     }
-
-    // 更新视频信息
-    setInfosByDetail(newSource);
-
-    // 重新检查收藏状态（因为源和ID可能已改变）
-    _checkFavoriteStatus();
-
-    // 开始播放新源，使用当前播放器的进度
-    startPlay(currentEpisode, currentProgress);
 
     // 延迟滚动到当前源，等待UI更新完成
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1073,8 +1158,20 @@ class _PlayerScreenState extends State<PlayerScreen>
             onBackPressed: _onBackPressed,
             onControllerCreated: (controller) {
               _videoPlayerController = controller;
+              final pendingUrl = _pendingVideoUrl;
+              if (pendingUrl != null) {
+                final pendingStartAt = _pendingVideoStartAt;
+                _pendingVideoUrl = null;
+                _pendingVideoStartAt = null;
+                controller
+                    .updateDataSource(pendingUrl, startAt: pendingStartAt)
+                    .catchError((Object error) {
+                  debugPrint('执行暂存的首次播放请求失败: $error');
+                });
+              }
             },
             onReady: _onVideoPlayerReady,
+            onPlaybackError: _onVideoPlayerError,
             onNextEpisode: _onNextEpisode,
             onVideoCompleted: _onVideoCompleted,
             onPause: () {
@@ -1236,6 +1333,240 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _showDownloadEpisodesSheet() async {
+    if ((!Platform.isAndroid && !Platform.isWindows) ||
+        currentDetail == null ||
+        currentDetail!.episodes.isEmpty) {
+      return;
+    }
+    final episodes = currentDetail!.episodes;
+    final selected = <int>{currentEpisodeIndex};
+    final result = await showModalBottomSheet<List<int>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1b1b1b),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * 0.72,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 12, 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text('选择下载集数', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                      ),
+                      TextButton(
+                        onPressed: () => setSheetState(() {
+                          selected
+                            ..clear()
+                            ..addAll(List<int>.generate(episodes.length, (i) => i));
+                        }),
+                        child: const Text('全选'),
+                      ),
+                      TextButton(
+                        onPressed: () => setSheetState(() {
+                          selected
+                            ..clear()
+                            ..add(currentEpisodeIndex);
+                        }),
+                        child: const Text('当前集'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: episodes.length,
+                    itemBuilder: (context, index) => CheckboxListTile(
+                      value: selected.contains(index),
+                      activeColor: const Color(0xFF27ae60),
+                      checkColor: Colors.white,
+                      title: Text('第 ${index + 1} 集', style: const TextStyle(color: Colors.white)),
+                      subtitle: Text(
+                        episodes[index].contains('.m3u8') ? 'HLS 视频' : '视频源',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                      onChanged: (checked) => setSheetState(() {
+                        if (checked == true) {
+                          selected.add(index);
+                        } else {
+                          selected.remove(index);
+                        }
+                      }),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: selected.isEmpty
+                          ? null
+                          : () => Navigator.of(sheetContext).pop(selected.toList()..sort()),
+                      icon: const Icon(Icons.download),
+                      label: Text('下载所选（${selected.length} 集）'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result == null || result.isEmpty || !mounted) return;
+
+    var completed = 0;
+    final failures = <String>[];
+    final progress = ValueNotifier<double>(0);
+    final status = ValueNotifier<String>('准备下载...');
+    var downloadDialogVisible = true;
+    Timer? minimizeDownloadTimer;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('正在下载'),
+        content: SizedBox(
+          width: 320,
+          child: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (context, value, _) => ValueListenableBuilder<String>(
+              valueListenable: status,
+              builder: (context, message, __) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(message),
+                  const SizedBox(height: 14),
+                  LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0).toDouble()),
+                  const SizedBox(height: 8),
+                  Text(value <= 0
+                      ? '等待视频流数据（部分源不提供总时长，暂无法计算百分比）'
+                      : '${(value * 100).toStringAsFixed(1)}%'),
+                  Text('已完成 $completed / ${result.length} 集'),
+                ],
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              downloadDialogVisible = false;
+              minimizeDownloadTimer?.cancel();
+              Navigator.of(dialogContext).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('下载已转入后台，可继续观看视频')),
+              );
+            },
+            child: const Text('最小化，继续观看'),
+          ),
+        ],
+      ),
+    );
+    for (final index in result) {
+      if (!mounted) break;
+      final episodeLabel = '第 ${index + 1} 集';
+      final taskId = '${DateTime.now().microsecondsSinceEpoch}_$index';
+      DownloadTaskRegistry.start(
+        id: taskId,
+        title: videoTitle,
+        episode: episodeLabel,
+      );
+      progress.value = completed / result.length;
+      status.value = '$episodeLabel：正在连接视频源...';
+      try {
+        final sourceUrl = episodes[index];
+        final sourceUri = Uri.tryParse(sourceUrl);
+        final downloadHeaders = <String, String>{
+          'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+          'Accept': '*/*',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          if (sourceUri != null && sourceUri.hasAuthority)
+            'Referer': sourceUri
+                .replace(path: '/', query: '', fragment: '')
+                .toString(),
+          if (sourceUri != null && sourceUri.hasAuthority)
+            'Origin': sourceUri.origin,
+        };
+        var url = sourceUrl;
+        final proxy = await UserDataService.getM3u8ProxyUrl();
+        if (proxy.isNotEmpty) {
+          url = '$proxy${Uri.encodeComponent(url)}';
+        }
+        final path = await VideoDownloadService.download(
+          url: url,
+          title: videoTitle,
+          episode: episodeLabel,
+          duration: Duration.zero,
+          headers: downloadHeaders,
+          onProgress: (value) {
+            progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
+            DownloadTaskRegistry.update(
+              taskId,
+              progress: value,
+              status: value > 0 ? '正在下载并封装 MP4（${(value * 100).toStringAsFixed(1)}%）' : '正在下载并封装 MP4...',
+            );
+            if (value > 0) minimizeDownloadTimer?.cancel();
+          },
+          onStatus: (message) {
+            status.value = '$episodeLabel：$message';
+            DownloadTaskRegistry.update(taskId, status: message);
+            // 部分源不返回总时长，进度会一直为 0；短暂显示状态后自动收起弹窗，下载继续执行。
+            if (message.contains('正在下载并封装 MP4') &&
+                progress.value <= 0 &&
+                minimizeDownloadTimer == null) {
+              minimizeDownloadTimer = Timer(const Duration(seconds: 3), () {
+                if (!mounted || !downloadDialogVisible) return;
+                downloadDialogVisible = false;
+                Navigator.of(context, rootNavigator: true).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('视频时长暂不可用，下载将在后台继续，可继续观看')),
+                );
+              });
+            }
+          },
+        );
+        // 文件由下载服务保存在应用的 SeleneDownloads 目录，不依赖相册权限。
+        if (await File(path).exists() && await File(path).length() > 0) {
+          completed++;
+          progress.value = completed / result.length;
+          status.value = '$episodeLabel：已保存';
+          DownloadTaskRegistry.finish(taskId);
+        } else {
+          throw StateError('下载文件未成功保存');
+        }
+      } catch (error) {
+        DownloadTaskRegistry.fail(taskId, '下载失败：$error');
+        failures.add('$episodeLabel：$error');
+        completed++;
+        progress.value = completed / result.length;
+      }
+    }
+    minimizeDownloadTimer?.cancel();
+    if (mounted && downloadDialogVisible &&
+        Navigator.of(context, rootNavigator: true).canPop()) {
+      Navigator.of(context, rootNavigator: true).pop();
+      downloadDialogVisible = false;
+    }
+    progress.dispose();
+    status.dispose();
+    if (!mounted) return;
+    final succeeded = result.length - failures.length;
+    final message = failures.isEmpty
+        ? '已完成 $succeeded 集下载，可在「下载管理」中播放'
+        : '完成 $succeeded 集，失败 ${failures.length} 集：${failures.take(2).join('；')}';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
+    );
+  }
+
   /// 构建视频详情展示区域
   Widget _buildVideoDetailSection(ThemeData theme) {
     final isDarkMode = theme.brightness == Brightness.dark;
@@ -1283,6 +1614,17 @@ class _PlayerScreenState extends State<PlayerScreen>
                       size: 28,
                     ),
                   ),
+                  if (Platform.isAndroid || Platform.isWindows) ...[
+                    const SizedBox(width: 18),
+                    GestureDetector(
+                      onTap: _showDownloadEpisodesSheet,
+                      child: Icon(
+                        Icons.download,
+                        color: isDarkMode ? Colors.grey[300] : Colors.grey[700],
+                        size: 28,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1433,10 +1775,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 构建相关推荐区域
   Widget _buildRecommendsSection(ThemeData theme) {
-    // 如果没有豆瓣详情或推荐列表为空，不显示此区域
-    if (doubanDetails == null || doubanDetails!.recommends.isEmpty) {
-      return const SizedBox.shrink();
-    }
+    final recommends = doubanDetails?.recommends.isNotEmpty == true
+        ? doubanDetails!.recommends
+        : _fallbackRecommends;
+    if (recommends.isEmpty) return const SizedBox.shrink();
 
     return Column(
       children: [
@@ -1460,15 +1802,16 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         const SizedBox(height: 16),
         // 推荐卡片网格
-        _buildRecommendsGrid(theme)
+        _buildRecommendsGrid(theme, recommends)
       ],
     );
   }
 
   /// 构建推荐卡片网格
-  Widget _buildRecommendsGrid(ThemeData theme) {
-    final recommends = doubanDetails!.recommends;
-
+  Widget _buildRecommendsGrid(
+    ThemeData theme,
+    List<DoubanRecommendItem> recommends,
+  ) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final double screenWidth = constraints.maxWidth;
@@ -2168,9 +2511,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                         currentId: currentID,
                         sourcesSpeed: allSourcesSpeed,
                         onSourceTap: (source) {
-                          this.setState(() {
-                            _switchSource(source);
-                          });
+                          // _switchSource 内部会自行更新状态，不能再包一层 setState。
+                          _switchSource(source);
                           Navigator.pop(context);
                         },
                         onRefresh: () async {
@@ -2217,9 +2559,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                 currentId: currentID,
                 sourcesSpeed: allSourcesSpeed,
                 onSourceTap: (source) {
-                  this.setState(() {
-                    _switchSource(source);
-                  });
+                  // _switchSource 内部会自行更新状态，不能再包一层 setState。
+                  _switchSource(source);
                   Navigator.pop(context);
                 },
                 onRefresh: () async {
@@ -2255,6 +2596,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _refreshAnimationController.repeat();
     }
 
+    final m3u8Service = M3U8Service();
     try {
       // 清空之前的测速结果
       allSourcesSpeed.clear();
@@ -2263,7 +2605,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       aSetState(() {});
 
       // 使用新的实时测速方法
-      final m3u8Service = M3U8Service();
       await m3u8Service.testSourcesWithCallback(
         allSources,
         (String sourceId, Map<String, dynamic> speedData) {
@@ -2282,8 +2623,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (e) {
       // 静默处理错误
     } finally {
+      m3u8Service.dispose();
       // 如果是从外部调用（非面板），停止刷新状态
-      if (stateSetter == null) {
+      if (stateSetter == null && mounted) {
         setState(() {
           _isRefreshing = false;
         });

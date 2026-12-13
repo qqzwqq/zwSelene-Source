@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../widgets/continue_watching_section.dart';
+import '../widgets/home_featured_section.dart';
 import '../widgets/hot_movies_section.dart';
 import '../widgets/hot_tv_section.dart';
 import '../widgets/hot_show_section.dart';
@@ -133,6 +134,9 @@ class _HomeScreenState extends State<HomeScreen> {
       // 刷新收藏夹组件
       await FavoritesGrid.refreshFavorites();
 
+      // 刷新首页精选推荐
+      await HomeFeaturedSection.refresh();
+
       // 刷新热门电影组件
       await HotMoviesSection.refreshHotMovies();
 
@@ -216,6 +220,12 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           children: [
             const SizedBox(height: 8),
+            // 首页精选推荐（置于继续观看上方）
+            HomeFeaturedSection(
+              onVideoTap: (playRecord) {
+                _onVideoTap(playRecord);
+              },
+            ),
             // 继续观看组件
             ContinueWatchingSection(
               onVideoTap: _onVideoTap,

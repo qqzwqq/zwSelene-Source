@@ -95,11 +95,12 @@ class _HotMoviesSectionState extends State<HotMoviesSection> {
 
   @override
   Widget build(BuildContext context) {
+    final videos = _convertToVideoInfos();
     return RecommendationSection(
       title: '热门电影',
       moreText: '查看更多 >',
       onMoreTap: widget.onMoreTap,
-      videoInfos: _convertToVideoInfos(),
+      videoInfos: videos,
       onItemTap: (videoInfo) {
         // 转换为PlayRecord用于回调
         final playRecord = PlayRecord(

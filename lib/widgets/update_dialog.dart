@@ -196,20 +196,24 @@ class UpdateDialog extends StatelessWidget {
                         height: 44,
                         child: ElevatedButton.icon(
                           onPressed: () async {
-                            final url = VersionService.getReleaseUrl(
-                                versionInfo.latestVersion);
-                            final uri = Uri.parse(url);
-                            if (await canLaunchUrl(uri)) {
-                              await launchUrl(uri,
-                                  mode: LaunchMode.externalApplication);
+                            if (versionInfo.asset == null) {
+                              final uri = Uri.parse(versionInfo.releaseUrl);
+                              if (await canLaunchUrl(uri)) {
+                                await launchUrl(uri,
+                                    mode: LaunchMode.externalApplication);
+                              }
+                              return;
                             }
-                            if (context.mounted) {
-                              Navigator.of(context).pop();
-                            }
+                            await UpdateDownloadDialog.show(context, versionInfo);
                           },
-                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          icon: Icon(
+                            versionInfo.asset == null
+                                ? Icons.open_in_new_rounded
+                                : Icons.download_rounded,
+                            size: 18,
+                          ),
                           label: Text(
-                            '查看新版本',
+                            versionInfo.asset == null ? '查看发布页面' : '下载并安装',
                             style: FontUtils.poppins(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
@@ -317,6 +321,94 @@ class UpdateDialog extends StatelessWidget {
       context: context,
       barrierDismissible: false,
       builder: (context) => UpdateDialog(versionInfo: versionInfo),
+    );
+  }
+}
+
+
+/// 下载进度窗口。下载完成后 Android 会调起系统安装器，桌面端打开安装包。
+class UpdateDownloadDialog extends StatefulWidget {
+  final VersionInfo versionInfo;
+
+  const UpdateDownloadDialog({super.key, required this.versionInfo});
+
+  static Future<void> show(BuildContext context, VersionInfo info) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => UpdateDownloadDialog(versionInfo: info),
+    );
+  }
+
+  @override
+  State<UpdateDownloadDialog> createState() => _UpdateDownloadDialogState();
+}
+
+class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
+  int _received = 0;
+  int _total = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _download());
+  }
+
+  Future<void> _download() async {
+    try {
+      final path = await VersionService.downloadUpdate(
+        widget.versionInfo,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _received = received;
+            _total = total;
+          });
+        },
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      await VersionService.openDownloadedFile(path);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = _total > 0 ? _received / _total : null;
+    final downloadedMb = (_received / 1024 / 1024).toStringAsFixed(1);
+    final totalMb = (_total / 1024 / 1024).toStringAsFixed(1);
+
+    return AlertDialog(
+      title: const Text('正在下载更新'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LinearProgressIndicator(value: progress),
+          const SizedBox(height: 12),
+          Text(
+            _error ??
+                (_total > 0
+                    ? '$downloadedMb MB / $totalMb MB'
+                    : '正在连接 GitHub…'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            const Text('请检查网络后重试，或打开发布页面手动下载。'),
+          ],
+        ],
+      ),
+      actions: [
+        if (_error != null)
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+      ],
     );
   }
 }
