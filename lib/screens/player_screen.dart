@@ -471,18 +471,27 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   int _recommendationsGeneration = 0;
-  List<DoubanRecommendItem> _fallbackRecommends = [];
+  List<DoubanRecommendItem> _relatedRecommends = [];
 
-  /// 获取豆瓣详情；当源没有豆瓣 ID 或详情未返回相关推荐时，使用热门内容兜底。
+  /// 根据当前影片的豆瓣详情加载相关推荐。
+  /// 不再使用全站热门电影作为兜底，避免每部影片都显示相同的推荐列表。
   Future<void> _fetchDoubanDetails() async {
     final generation = ++_recommendationsGeneration;
     final requestDoubanId = videoDoubanID > 0 ? videoDoubanID.toString() : '';
 
-    if (requestDoubanId.isEmpty) {
+    if (mounted) {
+      setState(() {
+        doubanDetails = null;
+        _relatedRecommends = [];
+      });
+    } else {
       doubanDetails = null;
-      await _loadFallbackRecommendations(generation);
-      return;
+      _relatedRecommends = [];
     }
+
+    // 没有可用的豆瓣 ID 时无法可靠判断影片关联性，宁可不展示，
+    // 也不拿统一热门榜单冒充相关推荐。
+    if (requestDoubanId.isEmpty) return;
 
     try {
       final response = await DoubanService.getDoubanDetails(
@@ -496,61 +505,112 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
 
       if (response.success && response.data != null) {
+        final details = response.data!;
+        final related = _filterCurrentRecommendationItems(details.recommends);
         setState(() {
-          doubanDetails = response.data;
-          _fallbackRecommends = [];
+          doubanDetails = details;
+          _relatedRecommends = related;
           if ((videoDesc.isEmpty || videoDesc == '暂无简介') &&
-              response.data!.summary != null &&
-              response.data!.summary!.isNotEmpty) {
-            videoDesc = response.data!.summary!;
+              details.summary != null &&
+              details.summary!.isNotEmpty) {
+            videoDesc = details.summary!;
           }
         });
-        if (response.data!.recommends.isEmpty) {
-          await _loadFallbackRecommendations(generation);
+
+        if (related.isEmpty) {
+          await _loadGenreRelatedRecommendations(generation, details);
         }
       } else {
         debugPrint('获取豆瓣详情失败（豆瓣ID: $requestDoubanId）: ${response.message}');
-        if (mounted && generation == _recommendationsGeneration) {
-          setState(() => doubanDetails = null);
-          await _loadFallbackRecommendations(generation);
-        }
       }
     } catch (e) {
       debugPrint('获取豆瓣详情异常: $e');
-      if (mounted && generation == _recommendationsGeneration) {
-        setState(() => doubanDetails = null);
-        await _loadFallbackRecommendations(generation);
-      }
     }
   }
 
-  Future<void> _loadFallbackRecommendations(int generation) async {
+  List<DoubanRecommendItem> _filterCurrentRecommendationItems(
+    List<DoubanRecommendItem> items,
+  ) {
+    final currentId = videoDoubanID.toString();
+    final currentTitle = videoTitle.trim().toLowerCase();
+    final seen = <String>{};
+
+    return items.where((item) {
+      final id = item.id.trim();
+      final title = item.title.trim();
+      if (id.isEmpty || title.isEmpty || id == currentId ||
+          title.toLowerCase() == currentTitle) {
+        return false;
+      }
+      return seen.add(id);
+    }).take(6).toList();
+  }
+
+  /// 豆瓣详情没有直接返回相关推荐时，按当前影片的题材获取同类内容。
+  /// 多取至多两个题材并合并去重，避免回退到所有影片共用的热门榜单。
+  Future<void> _loadGenreRelatedRecommendations(
+    int generation,
+    DoubanMovieDetails details,
+  ) async {
+    final genres = details.genres
+        .map((genre) => genre.trim())
+        .where((genre) => genre.isNotEmpty)
+        .toSet()
+        .take(2)
+        .toList();
+    if (genres.isEmpty) return;
+
+    final episodeCount = currentDetail?.episodes.length ?? totalEpisodes;
+    final isTv = widget.stype == 'tv' || episodeCount > 1;
+    final kind = isTv ? 'tv' : 'movie';
+
     try {
-      final response = await DoubanService.getHotMovies(
-        context,
-        pageLimit: 12,
+      final responses = await Future.wait(
+        genres.map((genre) => DoubanService.fetchDoubanRecommends(
+              context,
+              DoubanRecommendsParams(
+                kind: kind,
+                category: genre,
+                pageLimit: 18,
+              ),
+            )),
       );
       if (!mounted || generation != _recommendationsGeneration) return;
 
+      final currentId = videoDoubanID.toString();
       final currentTitle = videoTitle.trim().toLowerCase();
-      final items = (response.success ? response.data : null) ?? [];
-      final recommends = items
-          .where((movie) =>
-              movie.id.isNotEmpty &&
-              movie.title.trim().isNotEmpty &&
-              movie.title.trim().toLowerCase() != currentTitle)
-          .take(6)
-          .map((movie) => DoubanRecommendItem(
-                id: movie.id,
-                title: movie.title,
-                poster: movie.poster,
-                rate: movie.rate,
-              ))
-          .toList();
+      final seen = <String>{};
+      final related = <DoubanRecommendItem>[];
 
-      setState(() => _fallbackRecommends = recommends);
+      for (final response in responses) {
+        if (!response.success || response.data == null) continue;
+        for (final movie in response.data!) {
+          final id = movie.id.trim();
+          final title = movie.title.trim();
+          if (id.isEmpty ||
+              title.isEmpty ||
+              id == currentId ||
+              title.toLowerCase() == currentTitle ||
+              !seen.add(id)) {
+            continue;
+          }
+          related.add(DoubanRecommendItem(
+            id: id,
+            title: title,
+            poster: movie.poster,
+            rate: movie.rate,
+          ));
+          if (related.length >= 6) break;
+        }
+        if (related.length >= 6) break;
+      }
+
+      if (related.isNotEmpty && mounted &&
+          generation == _recommendationsGeneration) {
+        setState(() => _relatedRecommends = related);
+      }
     } catch (e) {
-      debugPrint('加载推荐兜底数据失败: $e');
+      debugPrint('加载同题材相关推荐失败: $e');
     }
   }
 
@@ -1880,8 +1940,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// 构建相关推荐区域
   Widget _buildRecommendsSection(ThemeData theme) {
     final recommends = doubanDetails?.recommends.isNotEmpty == true
-        ? doubanDetails!.recommends
-        : _fallbackRecommends;
+        ? _filterCurrentRecommendationItems(doubanDetails!.recommends)
+        : _relatedRecommends;
     if (recommends.isEmpty) return const SizedBox.shrink();
 
     return Column(
@@ -1895,7 +1955,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                '相关推荐',
+                '相关视频推荐',
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
