@@ -1939,8 +1939,11 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 构建相关推荐区域
   Widget _buildRecommendsSection(ThemeData theme) {
-    final recommends = doubanDetails?.recommends.isNotEmpty == true
-        ? _filterCurrentRecommendationItems(doubanDetails!.recommends)
+    final doubanRecommends = doubanDetails == null
+        ? <DoubanRecommendItem>[]
+        : _filterCurrentRecommendationItems(doubanDetails!.recommends);
+    final recommends = doubanRecommends.isNotEmpty
+        ? doubanRecommends
         : _relatedRecommends;
     if (recommends.isEmpty) return const SizedBox.shrink();
 
