@@ -148,6 +148,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   bool _isPipMode = false;
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
+  Timer? _autoPlayRecoveryTimer;
+  bool _userPausedPlayback = false;
 
   @override
   void initState() {
@@ -192,6 +194,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed || _player == null || _currentUrl == null) {
       return;
     }
+    final generation = _dataSourceGeneration;
+    _userPausedPlayback = false;
     setState(() {
       _isLoadingVideo = true;
     });
@@ -209,9 +213,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (!mounted || _playerDisposed) return;
       setState(() {
         _hasCompleted = false;
-        // _isLoadingVideo = false;
+        _isLoadingVideo = false;
       });
-      // widget.onReady?.call();
+      // 不只依赖 duration 流：部分视频源不返回总时长，duration 事件可能一直不来。
+      widget.onReady?.call();
+      _scheduleAutoPlayRecovery(generation);
     } catch (error) {
       debugPrint('VideoPlayerWidget: failed to open media $error');
       if (mounted) {
@@ -309,6 +315,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) return;
 
     final generation = ++_dataSourceGeneration;
+    _autoPlayRecoveryTimer?.cancel();
+    _userPausedPlayback = false;
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
@@ -366,6 +374,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         // 成功打开新媒体后主动通知页面层，避免仅依赖 duration 流变化
         // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
         widget.onReady?.call();
+        _scheduleAutoPlayRecovery(generation);
       }
     } catch (error, stackTrace) {
       debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
@@ -380,6 +389,34 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         completion.complete();
       }
     }
+  }
+
+  void _scheduleAutoPlayRecovery(int generation) {
+    _autoPlayRecoveryTimer?.cancel();
+    _autoPlayRecoveryTimer = Timer(const Duration(seconds: 2), () async {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null ||
+          _player!.state.playing) {
+        return;
+      }
+
+      // open(play: true) 偶尔未能启动底层播放时，仅补发一次 play。
+      // 用户主动暂停、已切换到新集或播放器已释放时绝不自动恢复。
+      try {
+        debugPrint('VideoPlayerWidget: auto-play did not start; retrying once');
+        await _player!.play();
+      } catch (error) {
+        debugPrint('VideoPlayerWidget: auto-play recovery failed: $error');
+      }
+    });
+  }
+
+  void _handleUserPause() {
+    _userPausedPlayback = true;
+    widget.onPause?.call();
   }
 
   void _addProgressListener(VoidCallback listener) {
@@ -479,6 +516,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       return;
     }
     _playerDisposed = true;
+    _autoPlayRecoveryTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
@@ -657,7 +695,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         player: _player!,
                         onBackPressed: widget.onBackPressed,
                         onNextEpisode: widget.onNextEpisode,
-                        onPause: widget.onPause,
+                        onPause: _handleUserPause,
                         videoUrl: _currentUrl ?? '',
                         isLastEpisode: widget.isLastEpisode,
                         isLoadingVideo: _isLoadingVideo,
@@ -682,7 +720,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onBackPressed: widget.onBackPressed,
                         onFullscreenChange: (_) {},
                         onNextEpisode: widget.onNextEpisode,
-                        onPause: widget.onPause,
+                        onPause: _handleUserPause,
                         videoUrl: _currentUrl ?? '',
                         isLastEpisode: widget.isLastEpisode,
                         isLoadingVideo: _isLoadingVideo,

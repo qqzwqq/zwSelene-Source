@@ -248,16 +248,30 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 初始化参数
     initParam();
 
-    // 执行查询
-    allSources = await fetchSourcesData(
-        (searchTitle.isNotEmpty) ? searchTitle : videoTitle);
-    if (!_isActiveLoad(loadGeneration)) return;
+    // 已知 source + id 时优先直取详情，避免首页/历史入口先等待全站搜索。
+    // 详情不可用时再回退全局搜索；主动优选仍沿用原来的全源搜索与测速流程。
+    final query = searchTitle.isNotEmpty ? searchTitle : videoTitle;
+    final hasKnownSource =
+        currentSource.isNotEmpty && currentID.isNotEmpty && !needPrefer;
+    var loadAdditionalSourcesInBackground = false;
 
-    if (currentSource.isNotEmpty &&
-        currentID.isNotEmpty &&
-        !allSources.any((source) =>
-            source.source == currentSource && source.id == currentID)) {
-      allSources = await fetchSourceDetail(currentSource, currentID);
+    if (hasKnownSource) {
+      final detailResults = await fetchSourceDetail(currentSource, currentID);
+      if (!_isActiveLoad(loadGeneration)) return;
+
+      final matchedDetail = detailResults.where((source) =>
+          source.source == currentSource && source.id == currentID &&
+          source.episodes.isNotEmpty);
+      if (matchedDetail.isNotEmpty) {
+        allSources = [matchedDetail.first];
+        loadAdditionalSourcesInBackground = true;
+      } else {
+        debugPrint('指定片源详情不可用，回退全站搜索: $currentSource / $currentID');
+        allSources = await fetchSourcesData(query);
+        if (!_isActiveLoad(loadGeneration)) return;
+      }
+    } else {
+      allSources = await fetchSourcesData(query);
       if (!_isActiveLoad(loadGeneration)) return;
     }
     if (allSources.isEmpty) {
@@ -329,16 +343,66 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     });
 
-    // 设置播放
+    // 先发起播放，不等待其它片源搜索完成。
     if (!_isActiveLoad(loadGeneration)) return;
     startPlay(playEpisodeIndex, playTime);
+
+    if (loadAdditionalSourcesInBackground && currentDetail != null) {
+      unawaited(_loadAdditionalSources(query, loadGeneration, currentDetail!));
+    }
+  }
+
+  Future<void> _loadAdditionalSources(
+    String query,
+    int loadGeneration,
+    SearchResult selectedDetail,
+  ) async {
+    try {
+      final discoveredSources = await fetchSourcesData(query);
+      if (!_isActiveLoad(loadGeneration)) return;
+
+      final mergedSources = List<SearchResult>.from(discoveredSources);
+      final selectedExists = mergedSources.any((source) =>
+          source.source == selectedDetail.source &&
+          source.id == selectedDetail.id);
+      if (!selectedExists) {
+        mergedSources.insert(0, selectedDetail);
+      }
+      allSources = mergedSources;
+
+      // 详情接口未提供豆瓣 ID 时，利用后台搜索结果补齐推荐所需信息。
+      if (videoDoubanID <= 0) {
+        final counts = <int, int>{};
+        for (final source in mergedSources) {
+          final id = source.doubanId;
+          if (id != null && id > 0) {
+            counts[id] = (counts[id] ?? 0) + 1;
+          }
+        }
+        if (counts.isNotEmpty) {
+          videoDoubanID = counts.entries
+              .reduce((a, b) => a.value >= b.value ? a : b)
+              .key;
+          _fetchDoubanDetails();
+        }
+      }
+
+      if (mounted) setState(() {});
+    } catch (error) {
+      debugPrint('后台补充其它播放源失败: $error');
+    }
   }
 
   void startPlay(int targetIndex, int playTime) {
-    if (targetIndex >= currentDetail!.episodes.length) {
-      targetIndex = 0;
+    final detail = currentDetail;
+    if (detail == null || detail.episodes.isEmpty) {
+      showError('当前播放源没有可播放的视频地址');
       return;
     }
+
+    // 播放记录可能来自旧版集数或已变更的片源，索引越界时回到有效集数，
+    // 不能直接 return，否则页面看似进入了播放页，实际没有发起播放请求。
+    targetIndex = targetIndex.clamp(0, detail.episodes.length - 1).toInt();
     if (mounted) {
       setState(() {
         currentEpisodeIndex = targetIndex;
