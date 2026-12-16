@@ -463,17 +463,6 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
     );
   }
 
-  IconData _videoFitIcon(BoxFit fit) {
-    switch (fit) {
-      case BoxFit.cover:
-        return Icons.fit_screen;
-      case BoxFit.fill:
-        return Icons.open_in_full;
-      default:
-        return Icons.aspect_ratio;
-    }
-  }
-
   Future<void> _showVideoFitDialog() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -1005,7 +994,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                     child: Container(
                       padding: const EdgeInsets.all(8),
                       child: Icon(
-                        _videoFitIcon(widget.videoFit),
+                        Icons.fit_screen,
                         color: Colors.white,
                         size: _isFullscreen ? 22 : 20,
                       ),
