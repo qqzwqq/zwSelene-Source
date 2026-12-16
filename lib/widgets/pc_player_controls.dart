@@ -979,12 +979,8 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                             ],
                             child: Padding(
                               padding: const EdgeInsets.all(8),
-                              child: Icon(
-                                widget.videoFit == BoxFit.cover
-                                    ? Icons.fit_screen
-                                    : widget.videoFit == BoxFit.fill
-                                        ? Icons.open_in_full
-                                        : Icons.aspect_ratio,
+                              child: const Icon(
+                                Icons.fit_screen,
                                 color: Colors.white,
                                 size: effectiveFullscreen ? 22 : 20,
                               ),
