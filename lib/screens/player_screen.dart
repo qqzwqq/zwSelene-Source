@@ -417,6 +417,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 播放记录可能来自旧版集数或已变更的片源，索引越界时回到有效集数，
     // 不能直接 return，否则页面看似进入了播放页，实际没有发起播放请求。
     targetIndex = targetIndex.clamp(0, detail.episodes.length - 1).toInt();
+    if (detail.episodes[targetIndex].trim().isEmpty) {
+      final firstPlayableIndex =
+          detail.episodes.indexWhere((episode) => episode.trim().isNotEmpty);
+      if (firstPlayableIndex < 0) {
+        showError('当前播放源没有可播放的视频地址');
+        return;
+      }
+      targetIndex = firstPlayableIndex;
+      playTime = 0;
+    }
     if (resetAutoSwitchAttempts) {
       // 用户主动换集时取消尚未完成的旧线路恢复任务。
       _autoSwitchGeneration++;
@@ -1011,7 +1021,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!mounted || generation != _autoSwitchGeneration) return;
 
       var candidates = allSources.where((source) =>
-          source.episodes.isNotEmpty &&
+          source.episodes.any((episode) => episode.trim().isNotEmpty) &&
           !_autoSwitchAttemptedSources.contains(_sourceKey(source)) &&
           !(source.source == currentSource && source.id == currentID)).toList();
 
@@ -1038,7 +1048,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
         }
         candidates = allSources.where((source) =>
-            source.episodes.isNotEmpty &&
+            source.episodes.any((episode) => episode.trim().isNotEmpty) &&
             !_autoSwitchAttemptedSources.contains(_sourceKey(source)) &&
             !(source.source == currentSource && source.id == currentID)).toList();
       }
@@ -1378,8 +1388,19 @@ class _PlayerScreenState extends State<PlayerScreen>
       _showToast('该播放源没有可播放的剧集');
       return;
     }
-    final safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
-    startPlay(safeEpisodeIndex, currentProgress);
+    var safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
+    if (newSource.episodes[safeEpisodeIndex].trim().isEmpty) {
+      safeEpisodeIndex =
+          newSource.episodes.indexWhere((episode) => episode.trim().isNotEmpty);
+    }
+    if (safeEpisodeIndex < 0) {
+      setState(() => _showSwitchLoadingOverlay = false);
+      _showToast('该播放源没有可播放的视频地址');
+      return;
+    }
+    // 如果备用源没有对应集数，改播它的第一条可用集数时不套用旧集数进度。
+    final resumeForEpisode = safeEpisodeIndex == currentEpisode ? currentProgress : 0;
+    startPlay(safeEpisodeIndex, resumeForEpisode);
 
     // 删除旧记录放到后台执行，不阻塞播放器切源。
     if (oldSource.isNotEmpty &&
