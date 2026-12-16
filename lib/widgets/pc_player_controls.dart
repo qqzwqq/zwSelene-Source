@@ -979,7 +979,7 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                             ],
                             child: Padding(
                               padding: const EdgeInsets.all(8),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.fit_screen,
                                 color: Colors.white,
                                 size: effectiveFullscreen ? 22 : 20,
