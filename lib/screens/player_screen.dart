@@ -98,6 +98,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   VideoPlayerWidgetController? _videoPlayerController;
   String? _pendingVideoUrl;
   Duration? _pendingVideoStartAt;
+  // 加载蒙版必须等播放时间轴真正前进后才隐藏，不能只凭播放器 open 成功。
+  Duration _loadingOverlayStartPosition = Duration.zero;
 
   // 收藏状态
   bool _isFavorite = false;
@@ -452,6 +454,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 将 playTime 转换为 Duration 并传递给 updateVideoUrl
     final startAt = playTime > 0 ? Duration(seconds: playTime) : null;
     _resumeStartAt = startAt;
+    _loadingOverlayStartPosition = startAt ?? Duration.zero;
     updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: startAt);
     _scrollToCurrentEpisode();
   }
@@ -1111,9 +1114,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     debugPrint('Video player is ready!');
     _setPlaybackScreenAwake(!_isCasting);
 
+    // open 成功只代表媒体已交给播放器，不代表视频已经出画/开始推进。
+    // 保持加载过场，直到 _onVideoProgressUpdate 观察到真实播放进度。
     setState(() {
-      // 隐藏切换加载蒙版
-      _showSwitchLoadingOverlay = false;
+      if (_showSwitchLoadingOverlay) {
+        _switchLoadingMessage = '视频加载中...';
+      }
     });
 
     // 重置最后保存时间，允许立即保存
@@ -1151,6 +1157,19 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 视频播放进度更新回调
   void _onVideoProgressUpdate() {
+    // 只有播放时间轴越过本次启动/切源位置，才淡出加载蒙版。
+    // 这样不会在首帧尚未出现、视频仍黑屏时提前撤掉等待动画。
+    final position = currentPosition;
+    if (_showSwitchLoadingOverlay &&
+        position != null &&
+        position > _loadingOverlayStartPosition + const Duration(milliseconds: 600)) {
+      if (mounted) {
+        setState(() {
+          _showSwitchLoadingOverlay = false;
+        });
+      }
+    }
+
     // 检查并保存进度（基于时间间隔）
     _checkAndSaveProgress();
   }
