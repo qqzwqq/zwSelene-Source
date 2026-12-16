@@ -418,6 +418,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 不能直接 return，否则页面看似进入了播放页，实际没有发起播放请求。
     targetIndex = targetIndex.clamp(0, detail.episodes.length - 1).toInt();
     if (resetAutoSwitchAttempts) {
+      // 用户主动换集时取消尚未完成的旧线路恢复任务。
+      _autoSwitchGeneration++;
+      _autoSwitchInProgress = false;
       _autoSwitchAttemptedSources
         ..clear()
         ..add(_sourceKey(detail));
@@ -1324,6 +1327,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (automatic) {
       _autoSwitchAttemptedSources.add(_sourceKey(newSource));
     } else {
+      // 用户手动选择了线路，取消此前等待中的自动换源请求。
+      _autoSwitchGeneration++;
+      _autoSwitchInProgress = false;
       _autoSwitchAttemptedSources
         ..clear()
         ..add(_sourceKey(newSource));
