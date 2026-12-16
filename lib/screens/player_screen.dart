@@ -1070,8 +1070,42 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
 
-      final nextSource = candidates.first;
-      debugPrint('自动换源: ${currentDetail?.sourceName} -> ${nextSource.sourceName}; error=$error');
+      // 自动切换前先检测候选线路：并发探测 M3U8、分辨率、下载速度和延迟，
+      // 按综合评分选择更合适的线路，而不是简单使用搜索结果中的第一条。
+      if (mounted) {
+        setState(() {
+          _switchLoadingMessage = '正在检测备用线路，优选播放源...';
+        });
+      }
+
+      var nextSource = candidates.first;
+      final speedService = M3U8Service();
+      try {
+        final ranking = await speedService.preferBestSource(candidates);
+        final rankedSource = ranking['bestSource'];
+        if (rankedSource is SearchResult) {
+          nextSource = rankedSource;
+        }
+
+        final speedResults =
+            ranking['allSourcesSpeed'] as Map<String, dynamic>? ?? {};
+        for (final entry in speedResults.entries) {
+          final data = entry.value as Map<String, dynamic>;
+          allSourcesSpeed[entry.key] = SourceSpeed(
+            quality: data['quality'] as String? ?? '未知',
+            loadSpeed: data['loadSpeed'] as String? ?? '未知',
+            pingTime: data['pingTime'] as String? ?? '未知',
+          );
+        }
+      } catch (speedError) {
+        // 测速服务不可用时仍可按搜索结果顺序尝试，不能让测速失败阻断播放。
+        debugPrint('自动换源测速/优选失败，回退线路顺序: $speedError');
+      } finally {
+        speedService.dispose();
+      }
+
+      if (!mounted || generation != _autoSwitchGeneration) return;
+      debugPrint('自动换源优选: ${currentDetail?.sourceName} -> ${nextSource.sourceName}; error=$error');
       if (mounted) {
         setState(() {
           _switchLoadingMessage = '正在切换到 ${nextSource.sourceName}...';
