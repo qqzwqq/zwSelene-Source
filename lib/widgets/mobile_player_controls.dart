@@ -8,39 +8,6 @@ import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 import 'dlna_device_dialog.dart';
 
-class _VideoFitOption extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _VideoFitOption({
-    required this.icon,
-    required this.tooltip,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: () {
-        onTap();
-        Navigator.of(context).pop();
-      },
-      icon: Icon(icon, color: selected ? Colors.lightBlueAccent : Colors.white),
-      iconSize: 28,
-      style: IconButton.styleFrom(
-        backgroundColor: selected
-            ? Colors.white.withValues(alpha: 0.16)
-            : Colors.transparent,
-        padding: const EdgeInsets.all(14),
-      ),
-    );
-  }
-}
-
 class MobilePlayerControls extends StatefulWidget {
   final Player player;
   final VideoState state;
