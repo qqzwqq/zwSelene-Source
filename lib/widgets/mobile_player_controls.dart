@@ -430,50 +430,33 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
     );
   }
 
-  Future<void> _showVideoFitDialog() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xEE171717),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (sheetContext) {
-        Widget option(String title, BoxFit fit) {
-          final selected = widget.videoFit == fit;
-          return ListTile(
-            dense: true,
-            title: Text(
-              title,
-              style: TextStyle(
-                color: selected ? Colors.white : Colors.white70,
-                fontSize: 16,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-              ),
-            ),
-            leading: selected
-                ? const Icon(Icons.circle, color: Colors.white, size: 10)
-                : const SizedBox(width: 10),
-            onTap: () {
-              widget.onVideoFitChanged(fit);
-              Navigator.of(sheetContext).pop();
-            },
-          );
-        }
-
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                option('默认', BoxFit.contain),
-                option('铺满', BoxFit.cover),
-                option('拉伸', BoxFit.fill),
-              ],
-            ),
-          ),
-        );
-      },
+  Widget _buildVideoFitMenu() {
+    return PopupMenuButton<BoxFit>(
+      tooltip: '画面比例',
+      color: const Color(0xF21B1B1B),
+      onOpened: _onUserInteraction,
+      onSelected: widget.onVideoFitChanged,
+      itemBuilder: (context) => [
+        CheckedPopupMenuItem<BoxFit>(
+          value: BoxFit.contain,
+          checked: widget.videoFit == BoxFit.contain,
+          child: const Text('默认'),
+        ),
+        CheckedPopupMenuItem<BoxFit>(
+          value: BoxFit.cover,
+          checked: widget.videoFit == BoxFit.cover,
+          child: const Text('铺满'),
+        ),
+        CheckedPopupMenuItem<BoxFit>(
+          value: BoxFit.fill,
+          checked: widget.videoFit == BoxFit.fill,
+          child: const Text('拉伸'),
+        ),
+      ],
+      icon: const Icon(Icons.fit_screen, color: Colors.white),
+      iconSize: _isFullscreen ? 22 : 20,
+      padding: const EdgeInsets.all(8),
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 40),
     );
   }
 
@@ -950,24 +933,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                       ),
                     ),
                   ),
-                GestureDetector(
-                  onTap: () async {
-                    _onUserInteraction();
-                    await _showVideoFitDialog();
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: Tooltip(
-                    message: '画面比例',
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      child: Icon(
-                        Icons.fit_screen,
-                        color: Colors.white,
-                        size: _isFullscreen ? 22 : 20,
-                      ),
-                    ),
-                  ),
-                ),
+                _buildVideoFitMenu(),
                 if (Platform.isAndroid)
                   GestureDetector(
                     onTap: () async {
