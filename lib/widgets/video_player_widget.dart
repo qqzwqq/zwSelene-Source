@@ -376,8 +376,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       try {
         await openOperation.timeout(const Duration(seconds: 30));
       } on TimeoutException {
-        // Future.timeout 不会取消 media_kit 的原生 open。不能在原生操作仍运行时
-        // 释放队列，否则下一次切源会与这次 open 并发，导致播放器卡死或失去响应。
+        // Future.timeout 不会取消 media_kit 的原生 open。先释放旧 Player 实例，
+        // 再释放队列并创建新实例，避免备用源永远排在一个卡死的 open 后面。
         keepQueueUntilOpenCompletes = true;
         openOperation.then<void>(
           (_) {
@@ -387,6 +387,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
             if (!completion.isCompleted) completion.complete();
           },
         );
+        await _replacePlayerAfterOpenTimeout();
+        if (!completion.isCompleted) completion.complete();
+        keepQueueUntilOpenCompletes = false;
         rethrow;
       }
 
@@ -416,6 +419,51 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (!keepQueueUntilOpenCompletes && !completion.isCompleted) {
         completion.complete();
       }
+    }
+  }
+
+  /// media_kit 的 open 超时后，旧原生 Player 可能仍卡在加载操作中。
+  /// 将旧实例隔离并重建播放器，再允许队列中的备用源继续打开。
+  Future<void> _replacePlayerAfterOpenTimeout() async {
+    final timedOutPlayer = _player;
+
+    _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _positionSubscription?.cancel();
+    _playingSubscription?.cancel();
+    _completedSubscription?.cancel();
+    _durationSubscription?.cancel();
+    _errorSubscription?.cancel();
+
+    _positionSubscription = null;
+    _playingSubscription = null;
+    _completedSubscription = null;
+    _durationSubscription = null;
+    _errorSubscription = null;
+    _player = null;
+    _videoController = null;
+
+    try {
+      await timedOutPlayer?.dispose().timeout(const Duration(seconds: 5));
+    } catch (error) {
+      debugPrint('释放超时播放器实例时出现异常，继续重建: $error');
+    }
+
+    if (!mounted || _playerDisposed) return;
+
+    try {
+      _player = Player();
+      _videoController = VideoController(_player!);
+      _setupPlayerListeners();
+      setState(() {
+        _isInitialized = true;
+        _isLoadingVideo = false;
+      });
+    } catch (error) {
+      debugPrint('重建播放器实例失败: $error');
+      _player = null;
+      _videoController = null;
     }
   }
 
