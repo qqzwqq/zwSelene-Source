@@ -371,11 +371,18 @@ class _PlayerScreenState extends State<PlayerScreen>
       final discoveredSources = await fetchSourcesData(query);
       if (!_isActiveLoad(loadGeneration)) return;
 
-      final mergedSources = List<SearchResult>.from(discoveredSources);
-      final selectedExists = mergedSources.any((source) =>
+      // 合并而不是覆盖：自动换源期间可能已经主动补搜了其它线路，
+      // 后台预加载晚到时不能把这些新发现的源丢掉。
+      final mergedSources = List<SearchResult>.from(allSources);
+      for (final source in discoveredSources) {
+        if (!mergedSources.any((item) =>
+            item.source == source.source && item.id == source.id)) {
+          mergedSources.add(source);
+        }
+      }
+      if (!mergedSources.any((source) =>
           source.source == selectedDetail.source &&
-          source.id == selectedDetail.id);
-      if (!selectedExists) {
+          source.id == selectedDetail.id)) {
         mergedSources.insert(0, selectedDetail);
       }
       allSources = mergedSources;
