@@ -938,9 +938,8 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                               ),
                             ),
                           if (widget.live) const Spacer(),
-                          // 复用原网页全屏图标的位置，改为画面比例菜单入口。
-                          if (!_isFullscreen)
-                            PopupMenuButton<BoxFit>(
+                          // 复用原网页全屏图标的位置，改为画面比例菜单入口；全屏状态也保持可用。
+                          PopupMenuButton<BoxFit>(
                               tooltip: '画面比例',
                               initialValue: widget.videoFit,
                               color: const Color(0xEE222222),
