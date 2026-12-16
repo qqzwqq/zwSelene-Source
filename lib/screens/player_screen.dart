@@ -1081,7 +1081,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       var nextSource = candidates.first;
       final speedService = M3U8Service();
       try {
-        final ranking = await speedService.preferBestSource(candidates);
+        final ranking = await speedService.preferBestSource(
+          candidates,
+          episodeIndex: currentEpisodeIndex,
+        );
         final rankedSource = ranking['bestSource'];
         if (rankedSource is SearchResult) {
           nextSource = rankedSource;
