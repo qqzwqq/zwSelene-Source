@@ -1115,13 +1115,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _setPlaybackScreenAwake(!_isCasting);
 
     // open 成功只代表媒体已交给播放器，不代表视频已经出画/开始推进。
-    // 保持加载过场，直到 _onVideoProgressUpdate 观察到真实播放进度。
-    setState(() {
-      if (_showSwitchLoadingOverlay) {
-        _switchLoadingMessage = '视频加载中...';
-      }
-    });
-
+    // 保留当前“加载中/正在切换到某线路”文案和过场，直到真实播放进度前进。
     // 重置最后保存时间，允许立即保存
     _lastSaveTime = null;
 
