@@ -356,8 +356,13 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (_playerDisposed || generation != _dataSourceGeneration) return;
 
       if (_player == null) {
-        await _initializePlayer();
-        return;
+        // 上一次 open 超时后若实例重建失败，在这里补建并继续打开当前备用源。
+        _player = Player();
+        _videoController = VideoController(_player!);
+        _setupPlayerListeners();
+        if (mounted) {
+          setState(() => _isInitialized = true);
+        }
       }
 
       if (mounted) {
@@ -407,7 +412,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _notifyPlaybackFailure(error, generation);
       }
     } finally {
-      // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
+      // 普通成功/失败路径在此释放；超时路径在旧 Player 替换后主动释放队列。
       if (!keepQueueUntilRecoveryCompletes && !completion.isCompleted) {
         completion.complete();
       }
