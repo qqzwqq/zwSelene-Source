@@ -592,8 +592,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _stallWatchdogTimer?.cancel();
     _progressWatchdogTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
-    widget.onPlaybackError?.call();
-    widget.onPlaybackFailure?.call(error);
+    if (widget.onPlaybackFailure != null) {
+      widget.onPlaybackFailure!(error);
+    } else {
+      widget.onPlaybackError?.call();
+    }
   }
 
   void _handleUserPause() {
