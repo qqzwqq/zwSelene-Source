@@ -18,11 +18,19 @@ class SwitchLoadingOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!isVisible) return const SizedBox.shrink();
-
     return Positioned.fill(
-      child: Container(
-        color: Colors.black,
+      child: IgnorePointer(
+        ignoring: !isVisible,
+        child: AnimatedOpacity(
+          opacity: isVisible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          child: AnimatedScale(
+            scale: isVisible ? 1.0 : 0.97,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            child: Container(
+              color: Colors.black,
         child: Stack(
           children: [
             // 左上角返回按钮
@@ -109,6 +117,8 @@ class SwitchLoadingOverlay extends StatelessWidget {
               ),
             ),
           ],
+            ),
+          ),
         ),
       ),
     );
