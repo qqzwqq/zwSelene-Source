@@ -8,6 +8,39 @@ import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 import 'dlna_device_dialog.dart';
 
+class _VideoFitOption extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _VideoFitOption({
+    required this.icon,
+    required this.tooltip,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: () {
+        onTap();
+        Navigator.of(context).pop();
+      },
+      icon: Icon(icon, color: selected ? Colors.lightBlueAccent : Colors.white),
+      iconSize: 28,
+      style: IconButton.styleFrom(
+        backgroundColor: selected
+            ? Colors.white.withValues(alpha: 0.16)
+            : Colors.transparent,
+        padding: const EdgeInsets.all(14),
+      ),
+    );
+  }
+}
+
 class MobilePlayerControls extends StatefulWidget {
   final Player player;
   final VideoState state;
@@ -31,6 +64,8 @@ class MobilePlayerControls extends StatefulWidget {
   final Future<void> Function(double speed) onSetSpeed;
   final Future<void> Function() onEnterPipMode;
   final bool isPipMode;
+  final BoxFit videoFit;
+  final ValueChanged<BoxFit> onVideoFitChanged;
 
   const MobilePlayerControls({
     super.key,
@@ -56,6 +91,8 @@ class MobilePlayerControls extends StatefulWidget {
     required this.onSetSpeed,
     required this.onEnterPipMode,
     required this.isPipMode,
+    required this.videoFit,
+    required this.onVideoFitChanged,
   });
 
   @override
@@ -423,6 +460,57 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
         sourceName: widget.sourceName,
         onCastStarted: widget.onCastStarted,
       ),
+    );
+  }
+
+  IconData _videoFitIcon(BoxFit fit) {
+    switch (fit) {
+      case BoxFit.cover:
+        return Icons.fit_screen;
+      case BoxFit.fill:
+        return Icons.open_in_full;
+      default:
+        return Icons.aspect_ratio;
+    }
+  }
+
+  Future<void> _showVideoFitDialog() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xEE171717),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _VideoFitOption(
+                  icon: Icons.aspect_ratio,
+                  tooltip: '默认比例',
+                  selected: widget.videoFit == BoxFit.contain,
+                  onTap: () => widget.onVideoFitChanged(BoxFit.contain),
+                ),
+                _VideoFitOption(
+                  icon: Icons.fit_screen,
+                  tooltip: '铺满裁剪',
+                  selected: widget.videoFit == BoxFit.cover,
+                  onTap: () => widget.onVideoFitChanged(BoxFit.cover),
+                ),
+                _VideoFitOption(
+                  icon: Icons.open_in_full,
+                  tooltip: '拉伸画面',
+                  selected: widget.videoFit == BoxFit.fill,
+                  onTap: () => widget.onVideoFitChanged(BoxFit.fill),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -899,6 +987,24 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                       ),
                     ),
                   ),
+                GestureDetector(
+                  onTap: () async {
+                    _onUserInteraction();
+                    await _showVideoFitDialog();
+                  },
+                  behavior: HitTestBehavior.opaque,
+                  child: Tooltip(
+                    message: '画面比例',
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(
+                        _videoFitIcon(widget.videoFit),
+                        color: Colors.white,
+                        size: _isFullscreen ? 22 : 20,
+                      ),
+                    ),
+                  ),
+                ),
                 if (Platform.isAndroid)
                   GestureDetector(
                     onTap: () async {
