@@ -70,6 +70,8 @@ class PCPlayerControls extends StatefulWidget {
   final bool live;
   final ValueNotifier<double> playbackSpeedListenable;
   final Future<void> Function(double speed) onSetSpeed;
+  final BoxFit videoFit;
+  final ValueChanged<BoxFit> onVideoFitChanged;
 
   const PCPlayerControls({
     super.key,
@@ -93,6 +95,8 @@ class PCPlayerControls extends StatefulWidget {
     this.live = false,
     required this.playbackSpeedListenable,
     required this.onSetSpeed,
+    required this.videoFit,
+    required this.onVideoFitChanged,
   });
 
   @override
@@ -933,6 +937,62 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                                 ),
                               ),
                             ),
+                          PopupMenuButton<BoxFit>(
+                            tooltip: '画面比例',
+                            initialValue: widget.videoFit,
+                            color: const Color(0xEE222222),
+                            onSelected: widget.onVideoFitChanged,
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: BoxFit.contain,
+                                child: Tooltip(
+                                  message: '默认比例',
+                                  child: Icon(
+                                    Icons.aspect_ratio,
+                                    color: widget.videoFit == BoxFit.contain
+                                        ? Colors.lightBlueAccent
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ),
+                              PopupMenuItem(
+                                value: BoxFit.cover,
+                                child: Tooltip(
+                                  message: '铺满裁剪',
+                                  child: Icon(
+                                    Icons.fit_screen,
+                                    color: widget.videoFit == BoxFit.cover
+                                        ? Colors.lightBlueAccent
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ),
+                              PopupMenuItem(
+                                value: BoxFit.fill,
+                                child: Tooltip(
+                                  message: '拉伸画面',
+                                  child: Icon(
+                                    Icons.open_in_full,
+                                    color: widget.videoFit == BoxFit.fill
+                                        ? Colors.lightBlueAccent
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Icon(
+                                widget.videoFit == BoxFit.cover
+                                    ? Icons.fit_screen
+                                    : widget.videoFit == BoxFit.fill
+                                        ? Icons.open_in_full
+                                        : Icons.aspect_ratio,
+                                color: Colors.white,
+                                size: effectiveFullscreen ? 22 : 20,
+                              ),
+                            ),
+                          ),
                           if (widget.live) const Spacer(),
                           // 网页全屏按钮（仅在非真全屏时显示）
                           if (!_isFullscreen)
