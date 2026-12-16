@@ -1073,7 +1073,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         _showToast('自动换源失败，请手动选择播放源');
       }
     } finally {
-      _autoSwitchInProgress = false;
+      if (generation == _autoSwitchGeneration) {
+        _autoSwitchInProgress = false;
+      }
     }
   }
 
@@ -1344,10 +1346,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
 
     // 保存当前播放进度；首播尚未产生 position 时沿用待恢复位置。
+    final livePositionSeconds = currentPosition?.inSeconds ?? 0;
     final currentProgress = resumePosition?.inSeconds ??
-        currentPosition?.inSeconds ??
-        _resumeStartAt?.inSeconds ??
-        0;
+        (livePositionSeconds > 0
+            ? livePositionSeconds
+            : (_resumeStartAt?.inSeconds ?? 0));
     final currentEpisode = currentEpisodeIndex;
 
     // 记录旧的源信息，用于删除播放记录
