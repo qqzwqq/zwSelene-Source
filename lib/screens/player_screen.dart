@@ -1388,7 +1388,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       _showToast('该播放源没有可播放的剧集');
       return;
     }
-    var safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
+    var safeEpisodeIndex =
+        currentEpisode.clamp(0, newSource.episodes.length - 1).toInt();
     if (newSource.episodes[safeEpisodeIndex].trim().isEmpty) {
       safeEpisodeIndex =
           newSource.episodes.indexWhere((episode) => episode.trim().isNotEmpty);
