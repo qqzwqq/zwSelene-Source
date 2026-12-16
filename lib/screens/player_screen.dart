@@ -982,8 +982,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (failedDetail != null) {
       _autoSwitchAttemptedSources.add(_sourceKey(failedDetail));
     }
-    final resumeSeconds =
-        currentPosition?.inSeconds ?? _resumeStartAt?.inSeconds ?? 0;
+    final livePositionSeconds = currentPosition?.inSeconds ?? 0;
+    final resumeSeconds = livePositionSeconds > 0
+        ? livePositionSeconds
+        : (_resumeStartAt?.inSeconds ?? 0);
 
     if (mounted) {
       setState(() {
