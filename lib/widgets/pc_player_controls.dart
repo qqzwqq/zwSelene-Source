@@ -945,10 +945,9 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                             itemBuilder: (context) => [
                               PopupMenuItem(
                                 value: BoxFit.contain,
-                                child: Tooltip(
-                                  message: '默认比例',
-                                  child: Icon(
-                                    Icons.aspect_ratio,
+                                child: Text(
+                                  '默认',
+                                  style: TextStyle(
                                     color: widget.videoFit == BoxFit.contain
                                         ? Colors.lightBlueAccent
                                         : Colors.white,
@@ -957,10 +956,9 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                               ),
                               PopupMenuItem(
                                 value: BoxFit.cover,
-                                child: Tooltip(
-                                  message: '铺满裁剪',
-                                  child: Icon(
-                                    Icons.fit_screen,
+                                child: Text(
+                                  '铺满',
+                                  style: TextStyle(
                                     color: widget.videoFit == BoxFit.cover
                                         ? Colors.lightBlueAccent
                                         : Colors.white,
@@ -969,10 +967,9 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                               ),
                               PopupMenuItem(
                                 value: BoxFit.fill,
-                                child: Tooltip(
-                                  message: '拉伸画面',
-                                  child: Icon(
-                                    Icons.open_in_full,
+                                child: Text(
+                                  '拉伸',
+                                  style: TextStyle(
                                     color: widget.videoFit == BoxFit.fill
                                         ? Colors.lightBlueAccent
                                         : Colors.white,
