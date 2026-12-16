@@ -18,6 +18,8 @@ class VideoPlayerWidget extends StatefulWidget {
   final Function(VideoPlayerWidgetController)? onControllerCreated;
   final VoidCallback? onReady;
   final VoidCallback? onPlaybackError;
+  /// 播放打开失败或首帧/播放进度迟迟未启动时通知页面层自动换源。
+  final ValueChanged<Object>? onPlaybackFailure;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
@@ -41,6 +43,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onControllerCreated,
     this.onReady,
     this.onPlaybackError,
+    this.onPlaybackFailure,
     this.onNextEpisode,
     this.onVideoCompleted,
     this.onPause,
@@ -149,6 +152,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
   Timer? _autoPlayRecoveryTimer;
+  Timer? _startupWatchdogTimer;
+  Duration _startupPositionBaseline = Duration.zero;
+  int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
 
   @override
@@ -196,6 +202,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     final generation = _dataSourceGeneration;
     _userPausedPlayback = false;
+    _startupPositionBaseline = startAt ?? Duration.zero;
+    _startupWatchdogTimer?.cancel();
     setState(() {
       _isLoadingVideo = true;
     });
@@ -218,14 +226,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       // 不只依赖 duration 流：部分视频源不返回总时长，duration 事件可能一直不来。
       widget.onReady?.call();
       _scheduleAutoPlayRecovery(generation);
+      _scheduleStartupWatchdog(generation);
     } catch (error) {
       debugPrint('VideoPlayerWidget: failed to open media $error');
       if (mounted) {
         setState(() {
           _isLoadingVideo = false;
         });
-        // 通知页面层关闭切换蒙版；失败时不能触发 onReady 或恢复进度 seek。
-        widget.onPlaybackError?.call();
+        // 打开失败后交给页面层尝试下一条线路。
+        _notifyPlaybackFailure(error, generation);
       }
     }
   }
@@ -316,7 +325,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     final generation = ++_dataSourceGeneration;
     _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
     _userPausedPlayback = false;
+    _startupPositionBaseline = startAt ?? Duration.zero;
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
@@ -375,13 +386,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
         widget.onReady?.call();
         _scheduleAutoPlayRecovery(generation);
+        _scheduleStartupWatchdog(generation);
       }
     } catch (error, stackTrace) {
       debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
       if (mounted && generation == _dataSourceGeneration) {
         setState(() => _isLoadingVideo = false);
-        // 失败只关闭切换蒙版，不应触发成功回调或执行恢复进度 seek。
-        widget.onPlaybackError?.call();
+        // 失败只关闭切换蒙版并通知页面层尝试备用线路。
+        _notifyPlaybackFailure(error, generation);
       }
     } finally {
       // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
@@ -414,8 +426,53 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     });
   }
 
+  /// 首次打开后给底层解码/网络缓冲留出时间；若播放状态没有真正推进，
+  /// 将失败交给页面层执行自动换源，而不是让播放器一直停留在黑屏/加载态。
+  void _scheduleStartupWatchdog(int generation) {
+    _startupWatchdogTimer?.cancel();
+    _startupWatchdogTimer = Timer(const Duration(seconds: 14), () {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null) {
+        return;
+      }
+
+      final state = _player!.state;
+      final requiredPosition =
+          _startupPositionBaseline + const Duration(milliseconds: 700);
+      if (state.playing && state.position >= requiredPosition) {
+        return;
+      }
+
+      _notifyPlaybackFailure(
+        StateError('视频在打开后 14 秒内没有开始推进播放进度'),
+        generation,
+      );
+    });
+  }
+
+  void _notifyPlaybackFailure(Object error, int generation) {
+    if (!mounted ||
+        _playerDisposed ||
+        generation != _dataSourceGeneration ||
+        _failureNotifiedGeneration == generation ||
+        _userPausedPlayback) {
+      return;
+    }
+
+    _failureNotifiedGeneration = generation;
+    _startupWatchdogTimer?.cancel();
+    _autoPlayRecoveryTimer?.cancel();
+    widget.onPlaybackError?.call();
+    widget.onPlaybackFailure?.call(error);
+  }
+
   void _handleUserPause() {
     _userPausedPlayback = true;
+    _startupWatchdogTimer?.cancel();
+    _autoPlayRecoveryTimer?.cancel();
     widget.onPause?.call();
   }
 
@@ -517,6 +574,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     _playerDisposed = true;
     _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
