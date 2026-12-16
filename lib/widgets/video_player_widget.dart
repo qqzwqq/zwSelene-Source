@@ -156,6 +156,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Timer? _startupWatchdogTimer;
   Timer? _stallWatchdogTimer;
   Duration _startupPositionBaseline = Duration.zero;
+  Duration _lastObservedPosition = Duration.zero;
+  Timer? _progressWatchdogTimer;
   int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
 
@@ -205,8 +207,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     final generation = _dataSourceGeneration;
     _userPausedPlayback = false;
     _startupPositionBaseline = startAt ?? Duration.zero;
+    _lastObservedPosition = _startupPositionBaseline;
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     setState(() {
       _isLoadingVideo = true;
     });
@@ -252,7 +256,13 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _durationSubscription?.cancel();
     _errorSubscription?.cancel();
 
-    _positionSubscription = _player!.stream.position.listen((_) {
+    _positionSubscription = _player!.stream.position.listen((position) {
+      // 即使 UI 进度回调做节流，也要持续监测底层播放位置是否前进。
+      if (position > _lastObservedPosition ||
+          position + const Duration(seconds: 2) < _lastObservedPosition) {
+        _lastObservedPosition = position;
+        _scheduleProgressStallWatchdog(_dataSourceGeneration);
+      }
       // media_kit 的 position 事件可能远高于 UI 和播放记录所需频率。
       // 播放记录每 10 秒才可能保存一次，因此每 2 秒通知一次即可，
       // 避免每帧遍历页面回调给主线程增加负担。
@@ -292,6 +302,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         // 用户恢复播放后重新允许错误恢复，并取消此前的停播检测。
         _userPausedPlayback = false;
         _stallWatchdogTimer?.cancel();
+        _lastObservedPosition = _player?.state.position ?? _lastObservedPosition;
+        _scheduleProgressStallWatchdog(_dataSourceGeneration);
         _pip.setup(const PipOptions(
           autoEnterEnabled: true,
           aspectRatioX: 16,
@@ -344,6 +356,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _stallWatchdogTimer?.cancel();
     _userPausedPlayback = false;
     _startupPositionBaseline = startAt ?? Duration.zero;
+    _lastObservedPosition = _startupPositionBaseline;
+    _progressWatchdogTimer?.cancel();
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
@@ -427,6 +441,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
@@ -514,6 +529,35 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     });
   }
 
+  /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
+  /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
+  void _scheduleProgressStallWatchdog(int generation) {
+    if (widget.live || _userPausedPlayback) return;
+    _progressWatchdogTimer?.cancel();
+    _progressWatchdogTimer = Timer(const Duration(seconds: 18), () {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null ||
+          !_player!.state.playing) {
+        return;
+      }
+
+      final position = _player!.state.position;
+      if (position > _lastObservedPosition) {
+        _lastObservedPosition = position;
+        _scheduleProgressStallWatchdog(generation);
+        return;
+      }
+
+      _notifyPlaybackFailure(
+        StateError('播放进度连续 18 秒没有推进'),
+        generation,
+      );
+    });
+  }
+
   /// 播放已经开始后若意外停播（不是用户主动暂停），等待一段缓冲时间后
   /// 再判定线路失效，覆盖播放中途断流的情况。
   void _schedulePlaybackStallWatchdog(int generation) {
@@ -546,6 +590,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _failureNotifiedGeneration = generation;
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
     widget.onPlaybackError?.call();
     widget.onPlaybackFailure?.call(error);
@@ -555,6 +600,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _userPausedPlayback = true;
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
     widget.onPause?.call();
   }
@@ -659,6 +705,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
