@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
 import 'package:gal/gal.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -133,6 +134,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Player? _player;
   VideoController? _videoController;
   bool _isInitialized = false;
+  BoxFit _videoFit = BoxFit.contain;
+  static const String _videoFitPreferenceKey = 'selene_video_fit';
   bool _hasCompleted = false;
   bool _isLoadingVideo = false;
   String? _currentUrl;
@@ -188,6 +191,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) {
       return;
     }
+    _loadVideoFitPreference();
     _player = Player();
     _videoController = VideoController(_player!);
     _setupPlayerListeners();
@@ -750,6 +754,37 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     super.dispose();
   }
 
+  Future<void> _loadVideoFitPreference() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedFit = preferences.getString(_videoFitPreferenceKey);
+      final fit = switch (savedFit) {
+        'cover' => BoxFit.cover,
+        'fill' => BoxFit.fill,
+        _ => BoxFit.contain,
+      };
+      if (mounted) setState(() => _videoFit = fit);
+    } catch (error) {
+      debugPrint('读取画面比例设置失败: $error');
+    }
+  }
+
+  Future<void> _setVideoFit(BoxFit fit) async {
+    if (!mounted) return;
+    setState(() => _videoFit = fit);
+    final value = switch (fit) {
+      BoxFit.cover => 'cover',
+      BoxFit.fill => 'fill',
+      _ => 'contain',
+    };
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_videoFitPreferenceKey, value);
+    } catch (error) {
+      debugPrint('保存画面比例设置失败: $error');
+    }
+  }
+
   Future<void> _downloadCurrentVideo(Duration duration) async {
     final url = _currentUrl?.trim() ?? '';
     if (url.isEmpty || widget.live) {
@@ -881,6 +916,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       child: _isInitialized && _videoController != null
           ? Video(
               controller: _videoController!,
+              fit: _videoFit,
               controls: (state) {
                 return widget.surface == VideoPlayerSurface.desktop
                     ? PCPlayerControls(
@@ -905,6 +941,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         live: widget.live,
                         playbackSpeedListenable: _playbackSpeed,
                         onSetSpeed: _setPlaybackSpeed,
+                        videoFit: _videoFit,
+                        onVideoFitChanged: _setVideoFit,
                       )
                     : MobilePlayerControls(
                         player: _player!,
@@ -926,6 +964,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         live: widget.live,
                         playbackSpeedListenable: _playbackSpeed,
                         onSetSpeed: _setPlaybackSpeed,
+                        videoFit: _videoFit,
+                        onVideoFitChanged: _setVideoFit,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
                         onDownload: () => _downloadCurrentVideo(
