@@ -202,7 +202,10 @@ class M3U8Service {
   }
 
   /// 批量获取所有源的流信息并选择最佳源
-  Future<Map<String, dynamic>> preferBestSource(List<dynamic> allSources) async {
+  Future<Map<String, dynamic>> preferBestSource(
+    List<dynamic> allSources, {
+    int episodeIndex = 0,
+  }) async {
     if (allSources.isEmpty) {
       return {
         'bestSource': null,
@@ -224,17 +227,20 @@ class M3U8Service {
     
     for (final source in allSources) {
       final sourceId = '${source.source}_${source.id}';
-      String episodeUrl;
-      
-      // 选择第二集链接，如果没有第二集则选择第一集
-      if (source.episodes.length >= 2) {
-        episodeUrl = source.episodes[1]; // 第二集
-      } else if (source.episodes.isNotEmpty) {
-        episodeUrl = source.episodes[0]; // 第一集
-      } else {
-        continue; // 跳过没有集数的源
+      final episodes = source.episodes;
+      if (episodes.isEmpty) continue;
+
+      // 优先检测当前正在播放的集数，避免固定检测第二集导致线路排序
+      // 与用户实际播放的剧集不匹配；该源没有对应集数时回退到首个有效地址。
+      final preferredIndex = episodeIndex.clamp(0, episodes.length - 1).toInt();
+      var selectedIndex = preferredIndex;
+      if (episodes[selectedIndex].trim().isEmpty) {
+        selectedIndex = episodes.indexWhere((episode) => episode.trim().isNotEmpty);
       }
-      
+      if (selectedIndex < 0) continue;
+
+      final episodeUrl = episodes[selectedIndex].trim();
+      if (episodeUrl.isEmpty) continue;
       testUrls[sourceId] = episodeUrl;
     }
     

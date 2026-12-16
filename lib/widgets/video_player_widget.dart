@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
 import 'package:gal/gal.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -18,6 +19,8 @@ class VideoPlayerWidget extends StatefulWidget {
   final Function(VideoPlayerWidgetController)? onControllerCreated;
   final VoidCallback? onReady;
   final VoidCallback? onPlaybackError;
+  /// 播放打开失败或首帧/播放进度迟迟未启动时通知页面层自动换源。
+  final ValueChanged<Object>? onPlaybackFailure;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
@@ -41,6 +44,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onControllerCreated,
     this.onReady,
     this.onPlaybackError,
+    this.onPlaybackFailure,
     this.onNextEpisode,
     this.onVideoCompleted,
     this.onPause,
@@ -130,6 +134,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Player? _player;
   VideoController? _videoController;
   bool _isInitialized = false;
+  BoxFit _videoFit = BoxFit.contain;
+  static const String _videoFitPreferenceKey = 'selene_video_fit';
   bool _hasCompleted = false;
   bool _isLoadingVideo = false;
   String? _currentUrl;
@@ -141,6 +147,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completedSubscription;
   StreamSubscription<Duration>? _durationSubscription;
+  StreamSubscription<String>? _errorSubscription;
   final ValueNotifier<double> _playbackSpeed = ValueNotifier<double>(1.0);
   bool _playerDisposed = false;
   VoidCallback? _exitWebFullscreenCallback;
@@ -149,6 +156,12 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
   Timer? _autoPlayRecoveryTimer;
+  Timer? _startupWatchdogTimer;
+  Timer? _stallWatchdogTimer;
+  Duration _startupPositionBaseline = Duration.zero;
+  Duration _lastObservedPosition = Duration.zero;
+  Timer? _progressWatchdogTimer;
+  int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
 
   @override
@@ -178,6 +191,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) {
       return;
     }
+    _loadVideoFitPreference();
     _player = Player();
     _videoController = VideoController(_player!);
     _setupPlayerListeners();
@@ -196,6 +210,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     final generation = _dataSourceGeneration;
     _userPausedPlayback = false;
+    _startupPositionBaseline = startAt ?? Duration.zero;
+    _lastObservedPosition = _startupPositionBaseline;
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     setState(() {
       _isLoadingVideo = true;
     });
@@ -218,14 +237,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       // 不只依赖 duration 流：部分视频源不返回总时长，duration 事件可能一直不来。
       widget.onReady?.call();
       _scheduleAutoPlayRecovery(generation);
+      _scheduleStartupWatchdog(generation);
     } catch (error) {
       debugPrint('VideoPlayerWidget: failed to open media $error');
       if (mounted) {
         setState(() {
           _isLoadingVideo = false;
         });
-        // 通知页面层关闭切换蒙版；失败时不能触发 onReady 或恢复进度 seek。
-        widget.onPlaybackError?.call();
+        // 打开失败后交给页面层尝试下一条线路。
+        _notifyPlaybackFailure(error, generation);
       }
     }
   }
@@ -238,8 +258,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
     _durationSubscription?.cancel();
+    _errorSubscription?.cancel();
 
-    _positionSubscription = _player!.stream.position.listen((_) {
+    _positionSubscription = _player!.stream.position.listen((position) {
+      // 即使 UI 进度回调做节流，也要持续监测底层播放位置是否前进。
+      if (position > _lastObservedPosition ||
+          position + const Duration(seconds: 2) < _lastObservedPosition) {
+        _lastObservedPosition = position;
+        _scheduleProgressStallWatchdog(_dataSourceGeneration);
+      }
       // media_kit 的 position 事件可能远高于 UI 和播放记录所需频率。
       // 播放记录每 10 秒才可能保存一次，因此每 2 秒通知一次即可，
       // 避免每帧遍历页面回调给主线程增加负担。
@@ -261,6 +288,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _playingSubscription = _player!.stream.playing.listen((playing) {
       if (!mounted) return;
       if (!playing) {
+        if (!_userPausedPlayback && !_isLoadingVideo) {
+          _schedulePlaybackStallWatchdog(_dataSourceGeneration);
+        }
         setState(() {
           _hasCompleted = false;
         });
@@ -273,6 +303,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
           controlStyle: 2,
         ));
       } else {
+        // 用户恢复播放后重新允许错误恢复，并取消此前的停播检测。
+        _userPausedPlayback = false;
+        _stallWatchdogTimer?.cancel();
+        _lastObservedPosition = _player?.state.position ?? _lastObservedPosition;
+        _scheduleProgressStallWatchdog(_dataSourceGeneration);
         _pip.setup(const PipOptions(
           autoEnterEnabled: true,
           aspectRatioX: 16,
@@ -305,6 +340,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         widget.onReady?.call();
       }
     });
+
+    _errorSubscription = _player!.stream.error.listen((message) {
+      if (!mounted) return;
+      _notifyPlaybackFailure(StateError(message), _dataSourceGeneration);
+    });
   }
 
   Future<void> _updateDataSource(
@@ -316,21 +356,31 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     final generation = ++_dataSourceGeneration;
     _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
     _userPausedPlayback = false;
+    _startupPositionBaseline = startAt ?? Duration.zero;
+    _lastObservedPosition = _startupPositionBaseline;
+    _progressWatchdogTimer?.cancel();
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
     final previousChange = _dataSourceChangeQueue;
     final completion = Completer<void>();
     _dataSourceChangeQueue = completion.future;
-    var keepQueueUntilOpenCompletes = false;
+    var keepQueueUntilRecoveryCompletes = false;
     try {
       await previousChange;
       if (_playerDisposed || generation != _dataSourceGeneration) return;
 
       if (_player == null) {
-        await _initializePlayer();
-        return;
+        // 上一次 open 超时后若实例重建失败，在这里补建并继续打开当前备用源。
+        _player = Player();
+        _videoController = VideoController(_player!);
+        _setupPlayerListeners();
+        if (mounted) {
+          setState(() => _isInitialized = true);
+        }
       }
 
       if (mounted) {
@@ -349,17 +399,12 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       try {
         await openOperation.timeout(const Duration(seconds: 30));
       } on TimeoutException {
-        // Future.timeout 不会取消 media_kit 的原生 open。不能在原生操作仍运行时
-        // 释放队列，否则下一次切源会与这次 open 并发，导致播放器卡死或失去响应。
-        keepQueueUntilOpenCompletes = true;
-        openOperation.then<void>(
-          (_) {
-            if (!completion.isCompleted) completion.complete();
-          },
-          onError: (Object _, StackTrace __) {
-            if (!completion.isCompleted) completion.complete();
-          },
-        );
+        // Future.timeout 不会取消 media_kit 的原生 open。先释放旧 Player 实例，
+        // 再释放队列并创建新实例，避免备用源永远排在一个卡死的 open 后面。
+        keepQueueUntilRecoveryCompletes = true;
+        await _replacePlayerAfterOpenTimeout();
+        if (!completion.isCompleted) completion.complete();
+        keepQueueUntilRecoveryCompletes = false;
         rethrow;
       }
 
@@ -375,19 +420,66 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
         widget.onReady?.call();
         _scheduleAutoPlayRecovery(generation);
+        _scheduleStartupWatchdog(generation);
       }
     } catch (error, stackTrace) {
       debugPrint('VideoPlayerWidget: source switch failed: $error\\n$stackTrace');
       if (mounted && generation == _dataSourceGeneration) {
         setState(() => _isLoadingVideo = false);
-        // 失败只关闭切换蒙版，不应触发成功回调或执行恢复进度 seek。
-        widget.onPlaybackError?.call();
+        // 失败只关闭切换蒙版并通知页面层尝试备用线路。
+        _notifyPlaybackFailure(error, generation);
       }
     } finally {
-      // 普通成功/失败路径在此释放；超时路径由底层 openOperation 完成回调释放。
-      if (!keepQueueUntilOpenCompletes && !completion.isCompleted) {
+      // 普通成功/失败路径在此释放；超时路径在旧 Player 替换后主动释放队列。
+      if (!keepQueueUntilRecoveryCompletes && !completion.isCompleted) {
         completion.complete();
       }
+    }
+  }
+
+  /// media_kit 的 open 超时后，旧原生 Player 可能仍卡在加载操作中。
+  /// 将旧实例隔离并重建播放器，再允许队列中的备用源继续打开。
+  Future<void> _replacePlayerAfterOpenTimeout() async {
+    final timedOutPlayer = _player;
+
+    _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
+    _positionSubscription?.cancel();
+    _playingSubscription?.cancel();
+    _completedSubscription?.cancel();
+    _durationSubscription?.cancel();
+    _errorSubscription?.cancel();
+
+    _positionSubscription = null;
+    _playingSubscription = null;
+    _completedSubscription = null;
+    _durationSubscription = null;
+    _errorSubscription = null;
+    _player = null;
+    _videoController = null;
+
+    try {
+      await timedOutPlayer?.dispose().timeout(const Duration(seconds: 5));
+    } catch (error) {
+      debugPrint('释放超时播放器实例时出现异常，继续重建: $error');
+    }
+
+    if (!mounted || _playerDisposed) return;
+
+    try {
+      _player = Player();
+      _videoController = VideoController(_player!);
+      _setupPlayerListeners();
+      setState(() {
+        _isInitialized = true;
+        _isLoadingVideo = false;
+      });
+    } catch (error) {
+      debugPrint('重建播放器实例失败: $error');
+      _player = null;
+      _videoController = null;
     }
   }
 
@@ -414,8 +506,109 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     });
   }
 
+  /// 首次打开后给底层解码/网络缓冲留出时间；若播放状态没有真正推进，
+  /// 将失败交给页面层执行自动换源，而不是让播放器一直停留在黑屏/加载态。
+  void _scheduleStartupWatchdog(int generation) {
+    _startupWatchdogTimer?.cancel();
+    _startupWatchdogTimer = Timer(const Duration(seconds: 14), () {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null) {
+        return;
+      }
+
+      final state = _player!.state;
+      final requiredPosition =
+          _startupPositionBaseline + const Duration(milliseconds: 700);
+      if (state.playing && state.position >= requiredPosition) {
+        return;
+      }
+
+      _notifyPlaybackFailure(
+        StateError('视频在打开后 14 秒内没有开始推进播放进度'),
+        generation,
+      );
+    });
+  }
+
+  /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
+  /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
+  void _scheduleProgressStallWatchdog(int generation) {
+    if (widget.live || _userPausedPlayback) return;
+    _progressWatchdogTimer?.cancel();
+    _progressWatchdogTimer = Timer(const Duration(seconds: 18), () {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null ||
+          !_player!.state.playing) {
+        return;
+      }
+
+      final position = _player!.state.position;
+      if (position > _lastObservedPosition) {
+        _lastObservedPosition = position;
+        _scheduleProgressStallWatchdog(generation);
+        return;
+      }
+
+      _notifyPlaybackFailure(
+        StateError('播放进度连续 18 秒没有推进'),
+        generation,
+      );
+    });
+  }
+
+  /// 播放已经开始后若意外停播（不是用户主动暂停），等待一段缓冲时间后
+  /// 再判定线路失效，覆盖播放中途断流的情况。
+  void _schedulePlaybackStallWatchdog(int generation) {
+    _stallWatchdogTimer?.cancel();
+    _stallWatchdogTimer = Timer(const Duration(seconds: 12), () {
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _player == null ||
+          _player!.state.playing) {
+        return;
+      }
+      _notifyPlaybackFailure(
+        StateError('播放过程中线路停止响应'),
+        generation,
+      );
+    });
+  }
+
+  void _notifyPlaybackFailure(Object error, int generation) {
+    if (!mounted ||
+        _playerDisposed ||
+        generation != _dataSourceGeneration ||
+        _failureNotifiedGeneration == generation ||
+        _userPausedPlayback) {
+      return;
+    }
+
+    _failureNotifiedGeneration = generation;
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
+    _autoPlayRecoveryTimer?.cancel();
+    if (widget.onPlaybackFailure != null) {
+      widget.onPlaybackFailure!(error);
+    } else {
+      widget.onPlaybackError?.call();
+    }
+  }
+
   void _handleUserPause() {
     _userPausedPlayback = true;
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
+    _autoPlayRecoveryTimer?.cancel();
     widget.onPause?.call();
   }
 
@@ -517,10 +710,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     _playerDisposed = true;
     _autoPlayRecoveryTimer?.cancel();
+    _startupWatchdogTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
+    _progressWatchdogTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
     _durationSubscription?.cancel();
+    _errorSubscription?.cancel();
     _progressListeners.clear();
     await _player?.dispose();
     _player = null;
@@ -555,6 +752,37 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _disposePlayer();
     _playbackSpeed.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadVideoFitPreference() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedFit = preferences.getString(_videoFitPreferenceKey);
+      final fit = switch (savedFit) {
+        'cover' => BoxFit.cover,
+        'fill' => BoxFit.fill,
+        _ => BoxFit.contain,
+      };
+      if (mounted) setState(() => _videoFit = fit);
+    } catch (error) {
+      debugPrint('读取画面比例设置失败: $error');
+    }
+  }
+
+  Future<void> _setVideoFit(BoxFit fit) async {
+    if (!mounted) return;
+    setState(() => _videoFit = fit);
+    final value = switch (fit) {
+      BoxFit.cover => 'cover',
+      BoxFit.fill => 'fill',
+      _ => 'contain',
+    };
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_videoFitPreferenceKey, value);
+    } catch (error) {
+      debugPrint('保存画面比例设置失败: $error');
+    }
   }
 
   Future<void> _downloadCurrentVideo(Duration duration) async {
@@ -688,6 +916,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       child: _isInitialized && _videoController != null
           ? Video(
               controller: _videoController!,
+              fit: _videoFit,
               controls: (state) {
                 return widget.surface == VideoPlayerSurface.desktop
                     ? PCPlayerControls(
@@ -712,6 +941,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         live: widget.live,
                         playbackSpeedListenable: _playbackSpeed,
                         onSetSpeed: _setPlaybackSpeed,
+                        videoFit: _videoFit,
+                        onVideoFitChanged: _setVideoFit,
                       )
                     : MobilePlayerControls(
                         player: _player!,
@@ -733,6 +964,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         live: widget.live,
                         playbackSpeedListenable: _playbackSpeed,
                         onSetSpeed: _setPlaybackSpeed,
+                        videoFit: _videoFit,
+                        onVideoFitChanged: _setVideoFit,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
                         onDownload: () => _downloadCurrentVideo(

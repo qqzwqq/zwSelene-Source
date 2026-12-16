@@ -98,6 +98,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   VideoPlayerWidgetController? _videoPlayerController;
   String? _pendingVideoUrl;
   Duration? _pendingVideoStartAt;
+  // 加载蒙版必须等播放时间轴真正前进后才隐藏，不能只凭播放器 open 成功。
+  Duration _loadingOverlayStartPosition = Duration.zero;
 
   // 收藏状态
   bool _isFavorite = false;
@@ -138,6 +140,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   // 播放器的 GlobalKey，用于保持播放器状态
   final GlobalKey _playerKey = GlobalKey();
   int _loadGeneration = 0;
+
+  // 自动换源状态：失败源只尝试一次，避免线路之间来回循环。
+  Future<void>? _additionalSourcesFuture;
+  bool _autoSwitchInProgress = false;
+  int _autoSwitchGeneration = 0;
+  final Set<String> _autoSwitchAttemptedSources = <String>{};
+
+  String _sourceKey(SearchResult source) => '${source.source}::${source.id}';
 
   bool _isActiveLoad(int generation) =>
       mounted && generation == _loadGeneration;
@@ -345,10 +355,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 先发起播放，不等待其它片源搜索完成。
     if (!_isActiveLoad(loadGeneration)) return;
-    startPlay(playEpisodeIndex, playTime);
+    startPlay(playEpisodeIndex, playTime, resetAutoSwitchAttempts: true);
 
     if (loadAdditionalSourcesInBackground && currentDetail != null) {
-      unawaited(_loadAdditionalSources(query, loadGeneration, currentDetail!));
+      _additionalSourcesFuture =
+          _loadAdditionalSources(query, loadGeneration, currentDetail!);
+      unawaited(_additionalSourcesFuture!);
     }
   }
 
@@ -361,11 +373,18 @@ class _PlayerScreenState extends State<PlayerScreen>
       final discoveredSources = await fetchSourcesData(query);
       if (!_isActiveLoad(loadGeneration)) return;
 
-      final mergedSources = List<SearchResult>.from(discoveredSources);
-      final selectedExists = mergedSources.any((source) =>
+      // 合并而不是覆盖：自动换源期间可能已经主动补搜了其它线路，
+      // 后台预加载晚到时不能把这些新发现的源丢掉。
+      final mergedSources = List<SearchResult>.from(allSources);
+      for (final source in discoveredSources) {
+        if (!mergedSources.any((item) =>
+            item.source == source.source && item.id == source.id)) {
+          mergedSources.add(source);
+        }
+      }
+      if (!mergedSources.any((source) =>
           source.source == selectedDetail.source &&
-          source.id == selectedDetail.id);
-      if (!selectedExists) {
+          source.id == selectedDetail.id)) {
         mergedSources.insert(0, selectedDetail);
       }
       allSources = mergedSources;
@@ -393,7 +412,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  void startPlay(int targetIndex, int playTime) {
+  void startPlay(
+    int targetIndex,
+    int playTime, {
+    bool resetAutoSwitchAttempts = false,
+  }) {
     final detail = currentDetail;
     if (detail == null || detail.episodes.isEmpty) {
       showError('当前播放源没有可播放的视频地址');
@@ -403,6 +426,24 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 播放记录可能来自旧版集数或已变更的片源，索引越界时回到有效集数，
     // 不能直接 return，否则页面看似进入了播放页，实际没有发起播放请求。
     targetIndex = targetIndex.clamp(0, detail.episodes.length - 1).toInt();
+    if (detail.episodes[targetIndex].trim().isEmpty) {
+      final firstPlayableIndex =
+          detail.episodes.indexWhere((episode) => episode.trim().isNotEmpty);
+      if (firstPlayableIndex < 0) {
+        showError('当前播放源没有可播放的视频地址');
+        return;
+      }
+      targetIndex = firstPlayableIndex;
+      playTime = 0;
+    }
+    if (resetAutoSwitchAttempts) {
+      // 用户主动换集时取消尚未完成的旧线路恢复任务。
+      _autoSwitchGeneration++;
+      _autoSwitchInProgress = false;
+      _autoSwitchAttemptedSources
+        ..clear()
+        ..add(_sourceKey(detail));
+    }
     if (mounted) {
       setState(() {
         currentEpisodeIndex = targetIndex;
@@ -413,6 +454,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 将 playTime 转换为 Duration 并传递给 updateVideoUrl
     final startAt = playTime > 0 ? Duration(seconds: playTime) : null;
     _resumeStartAt = startAt;
+    _loadingOverlayStartPosition = startAt ?? Duration.zero;
     updateVideoUrl(currentDetail!.episodes[targetIndex], startAt: startAt);
     _scrollToCurrentEpisode();
   }
@@ -952,6 +994,148 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  /// 当前线路打开失败或首播迟迟没有推进时，自动尝试其它可用播放源。
+  /// 保留当前集数和播放进度，并复用页面现有的换源过场蒙版。
+  Future<void> _handlePlaybackFailure(Object error) async {
+    if (!mounted || _isCasting || _autoSwitchInProgress) return;
+
+    _autoSwitchInProgress = true;
+    final generation = ++_autoSwitchGeneration;
+    final failedDetail = currentDetail;
+    if (failedDetail != null) {
+      _autoSwitchAttemptedSources.add(_sourceKey(failedDetail));
+    }
+    final livePositionSeconds = currentPosition?.inSeconds ?? 0;
+    final resumeSeconds = livePositionSeconds > 0
+        ? livePositionSeconds
+        : (_resumeStartAt?.inSeconds ?? 0);
+
+    if (mounted) {
+      setState(() {
+        _showSwitchLoadingOverlay = true;
+        _switchLoadingMessage = '当前线路无法播放，正在寻找可用线路...';
+      });
+    }
+
+    try {
+      // 已知 source + id 的入口会先播放首选线路，再后台补充其它线路。
+      // 失败时先等待这次后台搜索，避免过早误判为没有备用源。
+      final pendingSources = _additionalSourcesFuture;
+      if (pendingSources != null) {
+        try {
+          await pendingSources.timeout(const Duration(seconds: 18));
+        } on TimeoutException {
+          debugPrint('等待后台补充播放源超时，继续主动搜索备用源');
+        }
+      }
+      if (!mounted || generation != _autoSwitchGeneration) return;
+
+      var candidates = allSources.where((source) =>
+          source.episodes.any((episode) => episode.trim().isNotEmpty) &&
+          !_autoSwitchAttemptedSources.contains(_sourceKey(source)) &&
+          !(source.source == currentSource && source.id == currentID)).toList();
+
+      if (candidates.isEmpty) {
+        final query = searchTitle.isNotEmpty ? searchTitle : videoTitle;
+        if (query.trim().isNotEmpty) {
+          try {
+            final discovered = await fetchSourcesData(query).timeout(
+              const Duration(seconds: 18),
+              onTimeout: () => <SearchResult>[],
+            );
+            if (!mounted || generation != _autoSwitchGeneration) return;
+
+            final merged = List<SearchResult>.from(allSources);
+            for (final source in discovered) {
+              if (!merged.any((item) =>
+                  item.source == source.source && item.id == source.id)) {
+                merged.add(source);
+              }
+            }
+            allSources = merged;
+          } catch (searchError) {
+            debugPrint('自动换源时搜索备用线路失败: $searchError');
+          }
+        }
+        candidates = allSources.where((source) =>
+            source.episodes.any((episode) => episode.trim().isNotEmpty) &&
+            !_autoSwitchAttemptedSources.contains(_sourceKey(source)) &&
+            !(source.source == currentSource && source.id == currentID)).toList();
+      }
+
+      if (!mounted || generation != _autoSwitchGeneration) return;
+      if (candidates.isEmpty) {
+        setState(() => _showSwitchLoadingOverlay = false);
+        _showToast('当前播放线路失败，暂时没有其它可用线路，请手动选择播放源');
+        return;
+      }
+
+      // 自动切换前先检测候选线路：并发探测 M3U8、分辨率、下载速度和延迟，
+      // 按综合评分选择更合适的线路，而不是简单使用搜索结果中的第一条。
+      if (mounted) {
+        setState(() {
+          _switchLoadingMessage = '正在检测备用线路，优选播放源...';
+        });
+      }
+
+      var nextSource = candidates.first;
+      final speedService = M3U8Service();
+      try {
+        final ranking = await speedService.preferBestSource(
+          candidates,
+          episodeIndex: currentEpisodeIndex,
+        );
+        final rankedSource = ranking['bestSource'];
+        if (rankedSource is SearchResult) {
+          nextSource = rankedSource;
+        }
+
+        final speedResults =
+            ranking['allSourcesSpeed'] as Map<String, dynamic>? ?? {};
+        for (final entry in speedResults.entries) {
+          final data = entry.value as Map<String, dynamic>;
+          allSourcesSpeed[entry.key] = SourceSpeed(
+            quality: data['quality'] as String? ?? '未知',
+            loadSpeed: data['loadSpeed'] as String? ?? '未知',
+            pingTime: data['pingTime'] as String? ?? '未知',
+          );
+        }
+      } catch (speedError) {
+        // 测速服务不可用时仍可按搜索结果顺序尝试，不能让测速失败阻断播放。
+        debugPrint('自动换源测速/优选失败，回退线路顺序: $speedError');
+      } finally {
+        speedService.dispose();
+      }
+
+      if (!mounted || generation != _autoSwitchGeneration) return;
+      debugPrint('自动换源优选: ${currentDetail?.sourceName} -> ${nextSource.sourceName}; error=$error');
+      if (mounted) {
+        setState(() {
+          _switchLoadingMessage = '正在切换到 ${nextSource.sourceName}...';
+        });
+      }
+
+      // 让后续新线路的失败回调可以继续尝试下一条线路。
+      _autoSwitchInProgress = false;
+      _switchSource(
+        nextSource,
+        automatic: true,
+        resumePosition: Duration(seconds: resumeSeconds),
+      );
+    } catch (switchError, stackTrace) {
+      debugPrint('自动换源处理失败: $switchError');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted && generation == _autoSwitchGeneration) {
+        setState(() => _showSwitchLoadingOverlay = false);
+        _showToast('自动换源失败，请手动选择播放源');
+      }
+    } finally {
+      if (generation == _autoSwitchGeneration) {
+        _autoSwitchInProgress = false;
+      }
+    }
+  }
+
   void _onVideoPlayerError() {
     if (!mounted) return;
     setState(() {
@@ -967,11 +1151,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     debugPrint('Video player is ready!');
     _setPlaybackScreenAwake(!_isCasting);
 
-    setState(() {
-      // 隐藏切换加载蒙版
-      _showSwitchLoadingOverlay = false;
-    });
-
+    // open 成功只代表媒体已交给播放器，不代表视频已经出画/开始推进。
+    // 保留当前“加载中/正在切换到某线路”文案和过场，直到真实播放进度前进。
     // 重置最后保存时间，允许立即保存
     _lastSaveTime = null;
 
@@ -1007,6 +1188,19 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// 视频播放进度更新回调
   void _onVideoProgressUpdate() {
+    // 只有播放时间轴越过本次启动/切源位置，才淡出加载蒙版。
+    // 这样不会在首帧尚未出现、视频仍黑屏时提前撤掉等待动画。
+    final position = currentPosition;
+    if (_showSwitchLoadingOverlay &&
+        position != null &&
+        position > _loadingOverlayStartPosition + const Duration(milliseconds: 600)) {
+      if (mounted) {
+        setState(() {
+          _showSwitchLoadingOverlay = false;
+        });
+      }
+    }
+
     // 检查并保存进度（基于时间间隔）
     _checkAndSaveProgress();
   }
@@ -1032,7 +1226,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 播放下一集
     final nextIndex = currentEpisodeIndex + 1;
-    startPlay(nextIndex, 0);
+    startPlay(nextIndex, 0, resetAutoSwitchAttempts: true);
   }
 
   /// 处理视频播放完成
@@ -1056,7 +1250,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 自动播放下一集
     final nextIndex = currentEpisodeIndex + 1;
-    startPlay(nextIndex, 0);
+    startPlay(nextIndex, 0, resetAutoSwitchAttempts: true);
   }
 
   /// 显示Toast消息
@@ -1192,17 +1386,38 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   /// 切换视频源
-  void _switchSource(SearchResult newSource) async {
+  void _switchSource(
+    SearchResult newSource, {
+    bool automatic = false,
+    Duration? resumePosition,
+  }) async {
     if (!mounted) return;
+
+    if (automatic) {
+      _autoSwitchAttemptedSources.add(_sourceKey(newSource));
+    } else {
+      // 用户手动选择了线路，取消此前等待中的自动换源请求。
+      _autoSwitchGeneration++;
+      _autoSwitchInProgress = false;
+      _autoSwitchAttemptedSources
+        ..clear()
+        ..add(_sourceKey(newSource));
+    }
 
     // 显示切换加载蒙版
     setState(() {
       _showSwitchLoadingOverlay = true;
-      _switchLoadingMessage = '切换播放源...';
+      _switchLoadingMessage = automatic
+          ? '当前线路无法播放，正在自动换源...'
+          : '切换播放源...';
     });
 
-    // 保存当前播放进度
-    final currentProgress = currentPosition?.inSeconds ?? 0;
+    // 保存当前播放进度；首播尚未产生 position 时沿用待恢复位置。
+    final livePositionSeconds = currentPosition?.inSeconds ?? 0;
+    final currentProgress = resumePosition?.inSeconds ??
+        (livePositionSeconds > 0
+            ? livePositionSeconds
+            : (_resumeStartAt?.inSeconds ?? 0));
     final currentEpisode = currentEpisodeIndex;
 
     // 记录旧的源信息，用于删除播放记录
@@ -1230,8 +1445,20 @@ class _PlayerScreenState extends State<PlayerScreen>
       _showToast('该播放源没有可播放的剧集');
       return;
     }
-    final safeEpisodeIndex = currentEpisode.clamp(0, newSource.episodes.length - 1);
-    startPlay(safeEpisodeIndex, currentProgress);
+    var safeEpisodeIndex =
+        currentEpisode.clamp(0, newSource.episodes.length - 1).toInt();
+    if (newSource.episodes[safeEpisodeIndex].trim().isEmpty) {
+      safeEpisodeIndex =
+          newSource.episodes.indexWhere((episode) => episode.trim().isNotEmpty);
+    }
+    if (safeEpisodeIndex < 0) {
+      setState(() => _showSwitchLoadingOverlay = false);
+      _showToast('该播放源没有可播放的视频地址');
+      return;
+    }
+    // 如果备用源没有对应集数，改播它的第一条可用集数时不套用旧集数进度。
+    final resumeForEpisode = safeEpisodeIndex == currentEpisode ? currentProgress : 0;
+    startPlay(safeEpisodeIndex, resumeForEpisode);
 
     // 删除旧记录放到后台执行，不阻塞播放器切源。
     if (oldSource.isNotEmpty &&
@@ -1335,6 +1562,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             },
             onReady: _onVideoPlayerReady,
             onPlaybackError: _onVideoPlayerError,
+            onPlaybackFailure: _handlePlaybackFailure,
             onNextEpisode: _onNextEpisode,
             onVideoCompleted: _onVideoCompleted,
             onPause: () {
@@ -1464,7 +1692,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (mounted && currentDetail != null) {
         debugPrint('恢复播放: 第${resumeEpisodeIndex + 1}集, ${resumeSeconds}秒');
         // 调用 startPlay 重新初始化播放器
-        startPlay(resumeEpisodeIndex, resumeSeconds);
+        startPlay(resumeEpisodeIndex, resumeSeconds, resetAutoSwitchAttempts: true);
       }
     });
   }
@@ -2239,7 +2467,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   // 集数切换前保存进度
                                   _saveProgress(force: true, scene: '选集列表点击');
 
-                                  startPlay(episodeIndex, 0);
+                                  startPlay(episodeIndex, 0, resetAutoSwitchAttempts: true);
                                 },
                         ),
                       ),
@@ -2315,7 +2543,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             });
                           });
                           _saveProgress(force: true, scene: '选集面板点击');
-                          startPlay(index, 0);
+                          startPlay(index, 0, resetAutoSwitchAttempts: true);
                         },
                         onToggleOrder: () {
                           setState(() {
@@ -2366,7 +2594,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     });
                   });
                   _saveProgress(force: true, scene: '选集面板点击');
-                  startPlay(index, 0);
+                  startPlay(index, 0, resetAutoSwitchAttempts: true);
                 },
                 onToggleOrder: () {
                   setState(() {

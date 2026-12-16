@@ -31,6 +31,8 @@ class MobilePlayerControls extends StatefulWidget {
   final Future<void> Function(double speed) onSetSpeed;
   final Future<void> Function() onEnterPipMode;
   final bool isPipMode;
+  final BoxFit videoFit;
+  final ValueChanged<BoxFit> onVideoFitChanged;
 
   const MobilePlayerControls({
     super.key,
@@ -56,6 +58,8 @@ class MobilePlayerControls extends StatefulWidget {
     required this.onSetSpeed,
     required this.onEnterPipMode,
     required this.isPipMode,
+    required this.videoFit,
+    required this.onVideoFitChanged,
   });
 
   @override
@@ -423,6 +427,53 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
         sourceName: widget.sourceName,
         onCastStarted: widget.onCastStarted,
       ),
+    );
+  }
+
+  Future<void> _showVideoFitDialog() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xEE171717),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetContext) {
+        Widget option(String title, BoxFit fit) {
+          final selected = widget.videoFit == fit;
+          return ListTile(
+            dense: true,
+            title: Text(
+              title,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white70,
+                fontSize: 16,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+            leading: selected
+                ? const Icon(Icons.circle, color: Colors.white, size: 10)
+                : const SizedBox(width: 10),
+            onTap: () {
+              widget.onVideoFitChanged(fit);
+              Navigator.of(sheetContext).pop();
+            },
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                option('默认', BoxFit.contain),
+                option('铺满', BoxFit.cover),
+                option('拉伸', BoxFit.fill),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -899,6 +950,24 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
                       ),
                     ),
                   ),
+                GestureDetector(
+                  onTap: () async {
+                    _onUserInteraction();
+                    await _showVideoFitDialog();
+                  },
+                  behavior: HitTestBehavior.opaque,
+                  child: Tooltip(
+                    message: '画面比例',
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(
+                        Icons.fit_screen,
+                        color: Colors.white,
+                        size: _isFullscreen ? 22 : 20,
+                      ),
+                    ),
+                  ),
+                ),
                 if (Platform.isAndroid)
                   GestureDetector(
                     onTap: () async {
