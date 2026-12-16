@@ -274,7 +274,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _playingSubscription = _player!.stream.playing.listen((playing) {
       if (!mounted) return;
       if (!playing) {
-        if (!_userPausedPlayback) {
+        if (!_userPausedPlayback && !_isLoadingVideo) {
           _schedulePlaybackStallWatchdog(_dataSourceGeneration);
         }
         setState(() {
