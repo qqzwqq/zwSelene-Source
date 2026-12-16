@@ -482,30 +482,37 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (sheetContext) {
+        Widget option(String title, BoxFit fit) {
+          final selected = widget.videoFit == fit;
+          return ListTile(
+            dense: true,
+            title: Text(
+              title,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white70,
+                fontSize: 16,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+            leading: selected
+                ? const Icon(Icons.circle, color: Colors.white, size: 10)
+                : const SizedBox(width: 10),
+            onTap: () {
+              widget.onVideoFitChanged(fit);
+              Navigator.of(sheetContext).pop();
+            },
+          );
+        }
+
         return SafeArea(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                _VideoFitOption(
-                  icon: Icons.aspect_ratio,
-                  tooltip: '默认比例',
-                  selected: widget.videoFit == BoxFit.contain,
-                  onTap: () => widget.onVideoFitChanged(BoxFit.contain),
-                ),
-                _VideoFitOption(
-                  icon: Icons.fit_screen,
-                  tooltip: '铺满裁剪',
-                  selected: widget.videoFit == BoxFit.cover,
-                  onTap: () => widget.onVideoFitChanged(BoxFit.cover),
-                ),
-                _VideoFitOption(
-                  icon: Icons.open_in_full,
-                  tooltip: '拉伸画面',
-                  selected: widget.videoFit == BoxFit.fill,
-                  onTap: () => widget.onVideoFitChanged(BoxFit.fill),
-                ),
+                option('默认', BoxFit.contain),
+                option('铺满', BoxFit.cover),
+                option('拉伸', BoxFit.fill),
               ],
             ),
           ),
