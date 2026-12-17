@@ -163,6 +163,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Timer? _progressWatchdogTimer;
   int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
+  // 首播必须等时间轴真正前进后，才启用播放中断流检测。
+  bool _hasPlaybackStarted = false;
+  DateTime? _startupWatchdogStartedAt;
 
   @override
   void initState() {
@@ -210,6 +213,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     final generation = _dataSourceGeneration;
     _userPausedPlayback = false;
+    _hasPlaybackStarted = false;
+    _startupWatchdogStartedAt = null;
     _startupPositionBaseline = startAt ?? Duration.zero;
     _lastObservedPosition = _startupPositionBaseline;
     _startupWatchdogTimer?.cancel();
@@ -226,7 +231,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
           httpHeaders: _currentHeaders ?? const <String, String>{},
         ),
         play: true,
-      );
+      ).timeout(const Duration(seconds: 45));
       if (!mounted || _playerDisposed || _player == null) return;
       await _player!.setRate(_playbackSpeed.value);
       if (!mounted || _playerDisposed) return;
@@ -240,6 +245,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       _scheduleStartupWatchdog(generation);
     } catch (error) {
       debugPrint('VideoPlayerWidget: failed to open media $error');
+      if (error is TimeoutException) {
+        await _replacePlayerAfterOpenTimeout();
+      }
       if (mounted) {
         setState(() {
           _isLoadingVideo = false;
@@ -265,7 +273,16 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (position > _lastObservedPosition ||
           position + const Duration(seconds: 2) < _lastObservedPosition) {
         _lastObservedPosition = position;
-        _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        if (!_hasPlaybackStarted &&
+            position > _startupPositionBaseline +
+                const Duration(milliseconds: 700)) {
+          _hasPlaybackStarted = true;
+          _startupWatchdogTimer?.cancel();
+          debugPrint('VideoPlayerWidget: 首次播放时间轴已推进，启动检测切换为播放中检测');
+        }
+        if (_hasPlaybackStarted) {
+          _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        }
       }
       // media_kit 的 position 事件可能远高于 UI 和播放记录所需频率。
       // 播放记录每 10 秒才可能保存一次，因此每 2 秒通知一次即可，
@@ -288,7 +305,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _playingSubscription = _player!.stream.playing.listen((playing) {
       if (!mounted) return;
       if (!playing) {
-        if (!_userPausedPlayback && !_isLoadingVideo) {
+        // 首播尚未真正推进时仍属于启动缓冲阶段，不得按播放中断流处理。
+        if (_hasPlaybackStarted && !_userPausedPlayback && !_isLoadingVideo) {
           _schedulePlaybackStallWatchdog(_dataSourceGeneration);
         }
         setState(() {
@@ -307,7 +325,12 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _userPausedPlayback = false;
         _stallWatchdogTimer?.cancel();
         _lastObservedPosition = _player?.state.position ?? _lastObservedPosition;
-        _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        if (_hasPlaybackStarted) {
+          _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        } else {
+          // 用户在首播缓冲期间手动暂停后又恢复，重新启动首播超时检测。
+          _scheduleStartupWatchdog(_dataSourceGeneration);
+        }
         _pip.setup(const PipOptions(
           autoEnterEnabled: true,
           aspectRatioX: 16,
@@ -359,6 +382,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
     _userPausedPlayback = false;
+    _hasPlaybackStarted = false;
+    _startupWatchdogStartedAt = null;
     _startupPositionBaseline = startAt ?? Duration.zero;
     _lastObservedPosition = _startupPositionBaseline;
     _progressWatchdogTimer?.cancel();
@@ -397,7 +422,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         play: true,
       );
       try {
-        await openOperation.timeout(const Duration(seconds: 30));
+        await openOperation.timeout(const Duration(seconds: 45));
       } on TimeoutException {
         // Future.timeout 不会取消 media_kit 的原生 open。先释放旧 Player 实例，
         // 再释放队列并创建新实例，避免备用源永远排在一个卡死的 open 后面。
@@ -506,37 +531,56 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     });
   }
 
-  /// 首次打开后给底层解码/网络缓冲留出时间；若播放状态没有真正推进，
-  /// 将失败交给页面层执行自动换源，而不是让播放器一直停留在黑屏/加载态。
+  /// 首播阶段给予慢速线路更长的连接/缓冲时间。
+  /// 先等待 45 秒；若底层仍明确处于 buffering，最多宽限到 60 秒。
+  /// 只有超时且时间轴仍未推进才触发自动换源。
   void _scheduleStartupWatchdog(int generation) {
     _startupWatchdogTimer?.cancel();
-    _startupWatchdogTimer = Timer(const Duration(seconds: 14), () {
-      if (!mounted ||
-          _playerDisposed ||
-          generation != _dataSourceGeneration ||
-          _userPausedPlayback ||
-          _player == null) {
-        return;
-      }
-
-      final state = _player!.state;
-      final requiredPosition =
-          _startupPositionBaseline + const Duration(milliseconds: 700);
-      if (state.playing && state.position >= requiredPosition) {
-        return;
-      }
-
-      _notifyPlaybackFailure(
-        StateError('视频在打开后 14 秒内没有开始推进播放进度'),
-        generation,
-      );
+    _startupWatchdogStartedAt ??= DateTime.now();
+    _startupWatchdogTimer = Timer(const Duration(seconds: 45), () {
+      _checkStartupWatchdog(generation);
     });
+  }
+
+  void _checkStartupWatchdog(int generation) {
+    if (!mounted ||
+        _playerDisposed ||
+        generation != _dataSourceGeneration ||
+        _userPausedPlayback ||
+        _player == null ||
+        _hasPlaybackStarted) {
+      return;
+    }
+
+    final state = _player!.state;
+    final requiredPosition =
+        _startupPositionBaseline + const Duration(milliseconds: 700);
+    if (state.position >= requiredPosition) {
+      _hasPlaybackStarted = true;
+      _startupWatchdogTimer?.cancel();
+      return;
+    }
+
+    final startedAt = _startupWatchdogStartedAt ??= DateTime.now();
+    final elapsed = DateTime.now().difference(startedAt);
+    if (state.buffering && elapsed < const Duration(seconds: 60)) {
+      debugPrint('VideoPlayerWidget: 首源仍在缓冲，延长等待后再判断是否切源');
+      _startupWatchdogTimer = Timer(const Duration(seconds: 8), () {
+        _checkStartupWatchdog(generation);
+      });
+      return;
+    }
+
+    _notifyPlaybackFailure(
+      StateError('视频首播等待超时（已等待 ${elapsed.inSeconds} 秒，播放进度仍未推进）'),
+      generation,
+    );
   }
 
   /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
   /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
   void _scheduleProgressStallWatchdog(int generation) {
-    if (widget.live || _userPausedPlayback) return;
+    if (widget.live || _userPausedPlayback || !_hasPlaybackStarted) return;
     _progressWatchdogTimer?.cancel();
     _progressWatchdogTimer = Timer(const Duration(seconds: 18), () {
       if (!mounted ||
@@ -565,6 +609,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   /// 播放已经开始后若意外停播（不是用户主动暂停），等待一段缓冲时间后
   /// 再判定线路失效，覆盖播放中途断流的情况。
   void _schedulePlaybackStallWatchdog(int generation) {
+    if (!_hasPlaybackStarted) return;
     _stallWatchdogTimer?.cancel();
     _stallWatchdogTimer = Timer(const Duration(seconds: 12), () {
       if (!mounted ||

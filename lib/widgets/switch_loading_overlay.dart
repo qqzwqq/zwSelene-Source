@@ -58,54 +58,58 @@ class SwitchLoadingOverlay extends StatelessWidget {
                     ),
                   Center(
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            RotationTransition(
-                              turns: animationController,
-                              child: Container(
-                                width: 100,
-                                height: 100,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF2ecc71)
-                                      .withOpacity(0.3),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                              ),
-                            ),
-                            Container(
-                              width: 80,
-                              height: 80,
+                        // 紧凑型加载指示器：去掉大面积色块和电影 Emoji，
+                        // 保留轻量旋转弧线与播放图标，减少对画面的遮挡。
+                        SizedBox(
+                          width: 38,
+                          height: 38,
+                          child: RotationTransition(
+                            turns: animationController,
+                            child: Container(
                               decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    Color(0xFF2ecc71),
-                                    Color(0xFF27ae60),
-                                  ],
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(0.16),
+                                  width: 2,
                                 ),
-                                borderRadius: BorderRadius.circular(16),
                               ),
-                              child: const Center(
-                                child: Text(
-                                  '🎬',
-                                  style: TextStyle(fontSize: 24),
-                                ),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  SizedBox(
+                                    width: 34,
+                                    height: 34,
+                                    child: CircularProgressIndicator(
+                                      value: 0.22,
+                                      strokeWidth: 2.4,
+                                      backgroundColor: Colors.transparent,
+                                      valueColor:
+                                          const AlwaysStoppedAnimation<Color>(
+                                        Color(0xFF43D9A3),
+                                      ),
+                                    ),
+                                  ),
+                                  const Icon(
+                                    Icons.play_arrow_rounded,
+                                    color: Colors.white,
+                                    size: 15,
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 14),
                         Text(
                           message,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 16,
+                            fontSize: 14,
                             fontWeight: FontWeight.w500,
+                            letterSpacing: 0.2,
                           ),
                         ),
                       ],
