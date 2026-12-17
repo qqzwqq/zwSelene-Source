@@ -327,6 +327,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _lastObservedPosition = _player?.state.position ?? _lastObservedPosition;
         if (_hasPlaybackStarted) {
           _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        } else {
+          // 用户在首播缓冲期间手动暂停后又恢复，重新启动首播超时检测。
+          _scheduleStartupWatchdog(_dataSourceGeneration);
         }
         _pip.setup(const PipOptions(
           autoEnterEnabled: true,
