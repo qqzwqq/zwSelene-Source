@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature-home-recommend-update-download
+      - main
   pull_request:
     branches:
       - main
