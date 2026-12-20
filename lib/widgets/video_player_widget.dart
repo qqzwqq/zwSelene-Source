@@ -300,7 +300,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   void _handleNewTvStateChanged() {
     if (!mounted || _playerDisposed) return;
     final controller = _newTvController;
-    if (controller?.error case final message?) {
+    if (controller?.error != null) {
       // 已经进入播放状态时，单次媒体/网络错误不应切换内核。
       if (controller!.isPlaying) {
         controller.error = null;
@@ -326,7 +326,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     } else {
       _artPlayerErrorTimer?.cancel();
     }
-    if (_newTvController?.isReady == true) {
+    if (_newTvController?.isPlaying == true) {
       _artPlayerStartupTimer?.cancel();
     }
     final now = DateTime.now();
