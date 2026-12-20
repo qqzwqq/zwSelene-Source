@@ -135,7 +135,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
         return;
       }
       _windowsInitialized = true;
-      widget.controller._attach(web.executeScript);
+      widget.controller._attach((script) async { await web.executeScript(script); });
       await _loadWindowsHtml(web);
       if (mounted) setState(() {});
     } catch (error) {
@@ -210,7 +210,10 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       if (_web != null) widget.controller._attach(_web!.runJavaScript);
-      if (_windowsWeb != null) widget.controller._attach(_windowsWeb!.executeScript);
+      if (_windowsWeb != null) {
+        final windowsWeb = _windowsWeb!;
+        widget.controller._attach((script) async { await windowsWeb.executeScript(script); });
+      }
     }
     if (oldWidget.url != widget.url) {
       if (_web != null) {
