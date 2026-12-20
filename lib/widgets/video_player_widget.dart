@@ -368,11 +368,17 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (!mounted) return;
       // Native errors may be recoverable; let the progress watchdog confirm a stall.
       debugPrint('VideoPlayerWidget: media error: $message');
+      if (_hasCompleted || _userPausedPlayback) return;
       if (!_hasPlaybackStarted) {
-        _scheduleStartupWatchdog(_dataSourceGeneration);
+        if (_startupWatchdogTimer?.isActive != true) {
+          _scheduleStartupWatchdog(_dataSourceGeneration);
+        }
       } else if (_player?.state.playing == true) {
-        _scheduleProgressStallWatchdog(_dataSourceGeneration);
-      } else {
+        if (_progressWatchdogTimer?.isActive != true) {
+          _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        }
+      } else if (_stallWatchdogTimer?.isActive != true) {
+        _scheduleAutoPlayRecovery(_dataSourceGeneration);
         _schedulePlaybackStallWatchdog(_dataSourceGeneration);
       }
     });
