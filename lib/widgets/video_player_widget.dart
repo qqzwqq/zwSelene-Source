@@ -251,7 +251,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Future<void> _initializePlayer() async {
     if (_playerDisposed) return;
     _loadVideoFitPreference();
-    _engineMode = await UserDataService.getPlaybackEngineMode();
+    _engineMode = 'mediaKit'; // ArtPlayer 已从正式版移除，统一使用 MediaKit。
     if (!mounted || _playerDisposed) return;
     if (_shouldUseArtPlayer(_currentUrl)) {
       _activateNewTvPlayer();
