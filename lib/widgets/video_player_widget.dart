@@ -1410,6 +1410,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onVideoFitChanged: _setVideoFit,
                         playerEngineLabel: _activeEngine,
                         playerFallbackStatus: _didEngineFallback ? '已从 ArtPlayer 自动回退到 MediaKit' : '未发生回退',
+                        playerFailureReason: _artPlayerFailureReason,
                       )
                     : MobilePlayerControls(
                         player: _player!,
@@ -1437,6 +1438,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         isPipMode: _isPipMode,
                         playerEngineLabel: _activeEngine,
                         playerFallbackStatus: _didEngineFallback ? '已从 ArtPlayer 自动回退到 MediaKit' : '未发生回退',
+                        playerFailureReason: _artPlayerFailureReason,
                         onDownload: () => _downloadCurrentVideo(
                           _player?.state.duration ?? Duration.zero,
                         ),
