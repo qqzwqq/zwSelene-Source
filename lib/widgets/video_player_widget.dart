@@ -237,7 +237,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (uri == null) return false;
     final path = uri.path.toLowerCase();
     final format = uri.queryParameters['format']?.toLowerCase();
-    return path.endsWith('.m3u8') || format == 'm3u8';
+    final type = uri.queryParameters['type']?.toLowerCase();
+    return path.endsWith('.m3u8') || format == 'm3u8' || type == 'm3u8';
   }
 
   bool _shouldUseArtPlayer(String? url) {
