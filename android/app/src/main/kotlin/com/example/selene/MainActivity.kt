@@ -3,9 +3,13 @@ package org.moontechlab.selene
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +21,52 @@ class MainActivity : FlutterActivity() {
     private var isPlaying = true
     private var hasPrevious = false
     private var hasNext = false
+    private var pipReceiverRegistered = false
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val command = when (intent?.action) {
+                ACTION_PLAY -> "play"
+                ACTION_PAUSE -> "pause"
+                ACTION_PREVIOUS -> "previous"
+                ACTION_NEXT -> "next"
+                else -> return
+            }
+            // 只向当前 Flutter engine 发送控制事件，不启动/恢复 Activity。
+            pipChannel?.invokeMethod("action", command)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        registerPipActionReceiver()
+    }
+
+    private fun registerPipActionReceiver() {
+        if (pipReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PLAY)
+            addAction(ACTION_PAUSE)
+            addAction(ACTION_PREVIOUS)
+            addAction(ACTION_NEXT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(pipActionReceiver, filter)
+        }
+        pipReceiverRegistered = true
+    }
+
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            unregisterReceiver(pipActionReceiver)
+            pipReceiverRegistered = false
+        }
+        pipChannel = null
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -41,7 +91,7 @@ class MainActivity : FlutterActivity() {
             createAction(
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                 if (isPlaying) "Pause" else "Play",
-                if (isPlaying) ACTION_PAUSE else ACTION_PLAY,
+                ACTION_PAUSE.takeIf { isPlaying } ?: ACTION_PLAY,
                 100,
                 true
             ),
@@ -79,11 +129,11 @@ class MainActivity : FlutterActivity() {
         requestCode: Int,
         enabled: Boolean
     ): RemoteAction {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            this.action = action
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pendingIntent = PendingIntent.getActivity(
+        // Broadcast PendingIntent delivers the command without bringing MainActivity
+        // out of PiP. An explicit package scope plus a non-exported receiver keeps it
+        // inside this app.
+        val intent = Intent(action).setPackage(packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
             this, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -95,18 +145,6 @@ class MainActivity : FlutterActivity() {
         ).apply {
             isEnabled = enabled
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        when (intent.action) {
-            ACTION_PLAY -> pipChannel?.invokeMethod("action", "play")
-            ACTION_PAUSE -> pipChannel?.invokeMethod("action", "pause")
-            ACTION_PREVIOUS -> pipChannel?.invokeMethod("action", "previous")
-            ACTION_NEXT -> pipChannel?.invokeMethod("action", "next")
-        }
-        intent.action = null
     }
 
     companion object {
