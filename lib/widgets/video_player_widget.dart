@@ -24,6 +24,7 @@ class VideoPlayerWidget extends StatefulWidget {
   /// 播放打开失败或首帧/播放进度迟迟未启动时通知页面层自动换源。
   final ValueChanged<Object>? onPlaybackFailure;
   final VoidCallback? onNextEpisode;
+  final VoidCallback? onPreviousEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
   final bool isLastEpisode;
@@ -48,6 +49,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onPlaybackError,
     this.onPlaybackFailure,
     this.onNextEpisode,
+    this.onPreviousEpisode,
     this.onVideoCompleted,
     this.onPause,
     this.isLastEpisode = false,
@@ -765,6 +767,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
               ? (widget.videoTitle ?? 'Selene')
               : '${widget.videoTitle ?? 'Selene'} - 第${widget.currentEpisodeIndex! + 1}集',
           onNext: () => widget.onNextEpisode?.call(),
+          onPrevious: widget.onPreviousEpisode,
         );
         _mediaSessionAdapter = adapter;
         session.bind(adapter);
