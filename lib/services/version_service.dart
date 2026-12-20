@@ -62,6 +62,22 @@ class VersionService {
     }
   }
 
+  static Future<List<Map<String, dynamic>>> fetchReleaseHistory() async {
+    final releases = <Map<String, dynamic>>[];
+    for (var page = 1; ; page++) {
+      final response = await _dio.get(
+        '$githubRepoUrl'.replaceFirst('github.com/', 'api.github.com/repos/') + '/releases',
+        queryParameters: {'per_page': 100, 'page': page},
+      );
+      final items = response.data as List;
+      releases.addAll(items.whereType<Map>().map((item) =>
+          Map<String, dynamic>.from(item)).where((item) =>
+          item['draft'] != true && item['prerelease'] != true));
+      if (items.length < 100) break;
+    }
+    return releases;
+  }
+
   static ReleaseAsset? _selectAsset(List<ReleaseAsset> assets) {
     String? matches(String name) {
       final lower = name.toLowerCase();
