@@ -10,13 +10,13 @@ class SeleneMediaSessionAdapter implements MediaSessionAdapter {
   SeleneMediaSessionAdapter({
     required this.player,
     required this.title,
-    required this.onNext,
+    this.onNext,
     this.onPrevious,
   });
 
   final Player player;
   final String title;
-  final VoidCallback onNext;
+  final VoidCallback? onNext;
   final VoidCallback? onPrevious;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   FlutterMediaSession? _session;
@@ -82,7 +82,7 @@ class SeleneMediaSessionAdapter implements MediaSessionAdapter {
       MediaAction.pause,
       MediaAction.seekTo,
       MediaAction.stop,
-      MediaAction.skipToNext,
+      if (onNext != null) MediaAction.skipToNext,
       if (onPrevious != null) MediaAction.skipToPrevious,
     }).catchError((error) {
       debugPrint('Selene PiP action update failed: $error');
@@ -107,7 +107,7 @@ class SeleneMediaSessionAdapter implements MediaSessionAdapter {
           }
           break;
         case 'skipToNext':
-          onNext();
+          onNext?.call();
           break;
         case 'skipToPrevious':
           onPrevious?.call();
