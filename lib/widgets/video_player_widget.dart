@@ -158,7 +158,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   VideoController? _videoController;
   NewTvPlayerController? _newTvController;
   String _activeEngine = 'MediaKit';
+  String _engineMode = 'automatic';
   bool _didEngineFallback = false;
+  Timer? _artPlayerStartupTimer;
   Duration _newTvStartAt = Duration.zero;
   bool _isInitialized = false;
   BoxFit _videoFit = BoxFit.contain;
@@ -228,15 +230,33 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
+  bool _isHlsStream(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final path = uri.path.toLowerCase();
+    final format = uri.queryParameters['format']?.toLowerCase();
+    return path.endsWith('.m3u8') || format == 'm3u8';
+  }
+
+  bool _shouldUseArtPlayer(String? url) {
+    if (_engineMode == 'newTv') return true;
+    if (_engineMode == 'mediaKit') return false;
+    return _isHlsStream(url);
+  }
+
   Future<void> _initializePlayer() async {
     if (_playerDisposed) return;
     _loadVideoFitPreference();
-    final engineMode = await UserDataService.getPlaybackEngineMode();
+    _engineMode = await UserDataService.getPlaybackEngineMode();
     if (!mounted || _playerDisposed) return;
-    if (engineMode == 'newTv') {
+    if (_shouldUseArtPlayer(_currentUrl)) {
       _activateNewTvPlayer();
       if (!mounted || _playerDisposed) return;
-      setState(() => _isInitialized = true);
+      setState(() {
+        _isInitialized = true;
+        _isLoadingVideo = _currentUrl != null;
+      });
       return;
     }
     _activeEngine = 'MediaKit';
@@ -253,13 +273,28 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     final controller = NewTvPlayerController();
     controller.addListener(_handleNewTvStateChanged);
     _newTvController = controller;
+    _artPlayerStartupTimer?.cancel();
+    if (_currentUrl != null) {
+      _artPlayerStartupTimer = Timer(const Duration(seconds: 25), () {
+        if (mounted && !_playerDisposed && _newTvController == controller &&
+            !controller.isReady && controller.error == null) {
+          unawaited(_fallbackToMediaKit(
+            TimeoutException('ArtPlayer 在 25 秒内未能完成初始化'),
+          ));
+        }
+      });
+    }
   }
 
   void _handleNewTvStateChanged() {
     if (!mounted || _playerDisposed) return;
     if (_newTvController?.error case final message?) {
+      _artPlayerStartupTimer?.cancel();
       unawaited(_fallbackToMediaKit(StateError(message)));
       return;
+    }
+    if (_newTvController?.isReady == true) {
+      _artPlayerStartupTimer?.cancel();
     }
     final now = DateTime.now();
     if (now.difference(_lastProgressListenerUpdate) >= const Duration(seconds: 2)) {
@@ -275,6 +310,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   Future<void> _fallbackToMediaKit(Object error) async {
     if (_playerDisposed || _player != null || !mounted) return;
+    _artPlayerStartupTimer?.cancel();
     debugPrint('ArtPlayer 播放失败，自动回退 MediaKit：$error');
     final oldController = _newTvController;
     _newTvController = null;
@@ -475,6 +511,56 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) return;
 
     final generation = ++_dataSourceGeneration;
+    final wantsArtPlayer = _shouldUseArtPlayer(url);
+    final isArtPlayerActive = _newTvController != null;
+    if (wantsArtPlayer != isArtPlayerActive) {
+      _autoPlayRecoveryTimer?.cancel();
+      _startupWatchdogTimer?.cancel();
+      _stallWatchdogTimer?.cancel();
+      _progressWatchdogTimer?.cancel();
+      _userPausedPlayback = false;
+      _currentUrl = url;
+      if (headers != null) _currentHeaders = headers;
+      _newTvStartAt = startAt ?? Duration.zero;
+      _artPlayerStartupTimer?.cancel();
+
+      if (wantsArtPlayer) {
+        await _positionSubscription?.cancel();
+        await _playingSubscription?.cancel();
+        await _completedSubscription?.cancel();
+        await _durationSubscription?.cancel();
+        await _errorSubscription?.cancel();
+        await _player?.dispose();
+        _player = null;
+        _videoController = null;
+        _activateNewTvPlayer();
+        if (mounted) {
+          setState(() {
+            _isInitialized = true;
+            _isLoadingVideo = true;
+            _didEngineFallback = false;
+          });
+        }
+      } else {
+        final oldController = _newTvController;
+        _newTvController = null;
+        oldController?.removeListener(_handleNewTvStateChanged);
+        oldController?.dispose();
+        _player = Player();
+        _videoController = VideoController(_player!);
+        _setupPlayerListeners();
+        if (mounted) {
+          setState(() {
+            _isInitialized = true;
+            _isLoadingVideo = true;
+            _didEngineFallback = false;
+            _activeEngine = 'MediaKit';
+          });
+        }
+        await _openCurrentMedia(startAt: startAt);
+      }
+      return;
+    }
     if (_newTvController != null) {
       _currentUrl = url;
       if (headers != null) _currentHeaders = headers;
@@ -925,6 +1011,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       return;
     }
     _playerDisposed = true;
+    _artPlayerStartupTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
