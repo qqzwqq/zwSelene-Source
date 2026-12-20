@@ -7,7 +7,6 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 import 'dlna_device_dialog.dart';
-import 'player_info_button.dart';
 
 class MobilePlayerControls extends StatefulWidget {
   final Player player;
@@ -776,7 +775,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
         duration: const Duration(milliseconds: 200),
         child: IgnorePointer(
           ignoring: !_controlsVisible || _isLocked,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: widget.playerEngineLabel, iconSize: _isFullscreen ? 24 : 20, fallbackStatus: widget.playerFallbackStatus, failureReason: widget.playerFailureReason), GestureDetector(
+          child: Row(mainAxisSize: MainAxisSize.min, children: [ GestureDetector(
             onTap: () async {
               _onUserInteraction();
               if (!widget.live) {
