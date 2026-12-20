@@ -36,6 +36,7 @@ class MobilePlayerControls extends StatefulWidget {
   final ValueChanged<BoxFit> onVideoFitChanged;
   final String playerEngineLabel;
   final String playerFallbackStatus;
+  final String? playerFailureReason;
 
   const MobilePlayerControls({
     super.key,
@@ -65,6 +66,7 @@ class MobilePlayerControls extends StatefulWidget {
     required this.onVideoFitChanged,
     this.playerEngineLabel = 'MediaKit',
     this.playerFallbackStatus = '未发生回退',
+    this.playerFailureReason,
   });
 
   @override
@@ -774,7 +776,7 @@ class _MobilePlayerControlsState extends State<MobilePlayerControls> {
         duration: const Duration(milliseconds: 200),
         child: IgnorePointer(
           ignoring: !_controlsVisible || _isLocked,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: widget.playerEngineLabel, iconSize: _isFullscreen ? 24 : 20, fallbackStatus: widget.playerFallbackStatus), GestureDetector(
+          child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: widget.playerEngineLabel, iconSize: _isFullscreen ? 24 : 20, fallbackStatus: widget.playerFallbackStatus, failureReason: widget.playerFailureReason), GestureDetector(
             onTap: () async {
               _onUserInteraction();
               if (!widget.live) {
