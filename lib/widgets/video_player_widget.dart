@@ -1149,7 +1149,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                 fit: StackFit.expand,
                 children: [
                   NewTvPlayerView(
-                    key: ValueKey('artplayer-${_currentUrl ?? 'empty'}'),
                     url: _currentUrl ?? '',
                     headers: _currentHeaders ?? const <String, String>{},
                     startAt: _newTvStartAt,
@@ -1173,7 +1172,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         context: context,
                         builder: (context) => AlertDialog(
                           title: const Text('播放器信息'),
-                          content: Text('当前播放器：$_activeEngine\\n回退状态：${_didEngineFallback ? '已回退，原因：ArtPlayer 初始化或播放失败' : '未发生回退'}\\n画中画：ArtPlayer 模式暂不支持系统画中画'),
+                          content: Text('当前播放器：$_activeEngine\n回退状态：${_didEngineFallback ? '已回退，原因：ArtPlayer 初始化或播放失败' : '未发生回退'}\\n画中画：ArtPlayer 模式暂不支持系统画中画'),
                           actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
                         ),
                       ),
