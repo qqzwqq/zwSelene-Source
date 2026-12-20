@@ -6,6 +6,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
 import 'package:gal/gal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_media_session/flutter_media_session.dart';
+import '../services/selene_media_session_adapter.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -152,6 +154,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   bool _playerDisposed = false;
   VoidCallback? _exitWebFullscreenCallback;
   final Pip _pip = Pip();
+  FlutterMediaSession? _mediaSession;
+  SeleneMediaSessionAdapter? _mediaSessionAdapter;
   bool _isPipMode = false;
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
@@ -749,6 +753,20 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         return;
       }
       await _player?.play();
+      // Android only exposes transport buttons in PiP when an active MediaSession
+      // is registered. Bind it to the same player and route Next to the episode list.
+      if (Platform.isAndroid && _player != null) {
+        final session = _mediaSession ??= FlutterMediaSession();
+        await session.activate();
+        _mediaSessionAdapter?.unbind();
+        final adapter = SeleneMediaSessionAdapter(
+          player: _player!,
+          title: widget.videoTitle ?? 'Selene',
+          onNext: () => widget.onNextEpisode?.call(),
+        );
+        _mediaSessionAdapter = adapter;
+        session.bind(adapter);
+      }
       await _pip.start();
     } catch (e) {
       debugPrint('Failed to enter PiP mode: $e');
@@ -778,6 +796,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _durationSubscription?.cancel();
     _errorSubscription?.cancel();
     _progressListeners.clear();
+    _mediaSessionAdapter?.unbind();
+    _mediaSessionAdapter = null;
+    try {
+      await _mediaSession?.deactivate();
+    } catch (error) {
+      debugPrint('关闭系统媒体会话失败: $error');
+    }
+    _mediaSession = null;
     await _player?.dispose();
     _player = null;
     _videoController = null;
