@@ -235,14 +235,16 @@ function init(){
  }catch(e){fail(e)}
 }
 failureStage='cdn-load';
+// CSS 只负责外观：CDN 样式不可用时仍继续初始化播放器，不能因此回退到 MediaKit。
+loadStyle(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css','https://unpkg.com/artplayer/dist/artplayer.css'])
+ .catch(error=>console.warn('ArtPlayer CSS unavailable; continue without stylesheet',error));
 Promise.all([
- loadStyle(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css','https://unpkg.com/artplayer/dist/artplayer.css']),
  loadScript(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.js','https://unpkg.com/artplayer/dist/artplayer.js']),
  sourceType==='m3u8'
   ? loadScript(['https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','https://unpkg.com/hls.js@1/dist/hls.min.js'])
   : Promise.resolve()
 ]).then(()=>{if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})
-.catch(error=>fail(error,'cdn-load'));
+.catch(error=>fail(error,'cdn-script-load'));
 </script></body></html>''';
   }
 
