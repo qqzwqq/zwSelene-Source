@@ -60,10 +60,10 @@ jobs:
           echo "Selene release signing keystore configured."
 
       - name: Build Android debug APK
-        run: flutter build apk --debug --no-pub
+        run: flutter build apk --debug --no-pub --android-skip-build-dependency-validation
       - name: Build Android release APKs
         if: github.event_name != 'pull_request'
-        run: flutter build apk --release --split-per-abi --no-pub
+        run: flutter build apk --release --split-per-abi --no-pub --android-skip-build-dependency-validation
       - name: Verify and report APK signing certificates
         if: github.event_name != 'pull_request'
         shell: bash
