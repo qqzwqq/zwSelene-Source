@@ -162,19 +162,33 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
     final headers = jsonEncode(widget.headers);
     final url = jsonEncode(widget.url);
     final start = widget.startAt.inMilliseconds / 1000;
+    final uri = Uri.tryParse(widget.url);
+    final query = uri?.queryParameters ?? const <String, String>{};
+    final sourceType = ((uri?.path.toLowerCase().endsWith('.m3u8') ?? false) ||
+            query['format']?.toLowerCase() == 'm3u8' ||
+            query['type']?.toLowerCase() == 'm3u8')
+        ? 'm3u8'
+        : '';
+    final sourceTypeJson = jsonEncode(sourceType);
     return '''
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}.art-video-player .art-controls{display:none!important}.art-video-player .art-mask{display:none!important}</style>
 </head><body><div id="player"></div><script>
 const source=$url, requestHeaders=$headers, initialPosition=$start, isLive=${widget.live};
-const sourceType = /\\.m3u8(?:\$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|\$)/i.test(source) ? 'm3u8' : '';
-let hls=null, art=null, video=null;
+const sourceType=$sourceTypeJson;
+let hls=null, art=null, video=null, failureStage='bootstrap';
 function send(type, extra={}) {
  const payload=JSON.stringify({type,...extra});
  if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(payload);
  else if(window.SeleneBridge) SeleneBridge.postMessage(payload);
 }
-function fail(error) { send('error',{message:String(error && error.message || error)}); }
+function fail(error,stage=failureStage) {
+ const message=String(error && error.message || error);
+ const detail=stage+': '+message+' | type='+(sourceType||'auto')+' | live='+isLive+' | HlsSupported='+(typeof Hls!=='undefined' && Hls.isSupported());
+ send('error',{message:detail});
+}
+window.addEventListener('error',event=>fail(event.message||'JavaScript error','javascript'));
+window.addEventListener('unhandledrejection',event=>fail(event.reason||'Unhandled promise rejection','promise'));
 window.selenePlayer={
  play:()=>video&&video.play().catch(fail),
  pause:()=>video&&video.pause(),
@@ -202,11 +216,13 @@ function loadStyle(urls){
 }
 function init(){
  try{
+  failureStage='artplayer-init';
   if(typeof Artplayer==='undefined')throw new Error('ArtPlayer 脚本未加载');
   if(sourceType==='m3u8' && typeof Hls==='undefined')throw new Error('HLS.js 脚本未加载');
   art=new Artplayer({container:'#player',url:source,type:sourceType,isLive:isLive,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
-   m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail(data.details);return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
+   m3u8:(video,url)=>{failureStage='hls-init';if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail('fatal '+data.type+'/'+data.details,'hls-fatal');return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail('fatal '+data.type+'/'+data.details,'hls-fatal')}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS','hls-support')}
   }});
+  failureStage='media-load';
   video=art.video;
   const notifyReady=()=>send('ready');
   art.on('ready',notifyReady);
@@ -214,10 +230,11 @@ function init(){
   video.addEventListener('loadedmetadata',()=>{if(initialPosition>0)video.currentTime=initialPosition;notifyReady()});
   video.addEventListener('canplay',notifyReady);
   video.addEventListener('playing',notifyReady);
-  video.addEventListener('error',()=>fail(video.error?.message||'视频加载失败'));
+  video.addEventListener('error',()=>fail('code='+(video.error?.code||'unknown')+' '+(video.error?.message||'视频加载失败'),'media-element'));
   setInterval(()=>send('state',{position:video.currentTime*1000||0,duration:video.duration*1000||0,playing:!video.paused}),500);
  }catch(e){fail(e)}
 }
+failureStage='cdn-load';
 Promise.all([
  loadStyle(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css','https://unpkg.com/artplayer/dist/artplayer.css']),
  loadScript(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.js','https://unpkg.com/artplayer/dist/artplayer.js']),
@@ -225,7 +242,7 @@ Promise.all([
   ? loadScript(['https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','https://unpkg.com/hls.js@1/dist/hls.min.js'])
   : Promise.resolve()
 ]).then(()=>{if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})
-.catch(error=>fail(error));
+.catch(error=>fail(error,'cdn-load'));
 </script></body></html>''';
   }
 
