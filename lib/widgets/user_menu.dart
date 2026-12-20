@@ -275,7 +275,7 @@ class _UserMenuState extends State<UserMenu> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => _showOptionDialog(title, currentValue, options, onChanged),
+        onTap: () => _showOptionDialog(title, currentValue, options, onChanged, optionLabels),
         child: Container(
           padding: const EdgeInsets.symmetric(
             horizontal: 16,
@@ -307,7 +307,7 @@ class _UserMenuState extends State<UserMenu> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      currentValue,
+                      optionLabels[currentValue] ?? currentValue,
                       style: FontUtils.poppins(
                         fontSize: 12,
                         color: widget.isDarkMode
@@ -334,7 +334,8 @@ class _UserMenuState extends State<UserMenu> {
   }
 
   void _showOptionDialog(String title, String currentValue,
-      List<String> options, Future<void> Function(String) onChanged) {
+      List<String> options, Future<void> Function(String) onChanged,
+      [Map<String, String> optionLabels = const {}]) {
     showDialog(
       context: context,
       builder: (BuildContext context) {
