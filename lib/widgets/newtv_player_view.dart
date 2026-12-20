@@ -216,6 +216,9 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
       }
     }
     if (oldWidget.url != widget.url) {
+      _readyNotified = false;
+      widget.controller.isReady = false;
+      widget.controller.error = null;
       if (_web != null) {
         _loadHtml(_web!);
       } else if (_windowsWeb != null && _windowsInitialized) {
