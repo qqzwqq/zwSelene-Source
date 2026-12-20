@@ -277,20 +277,20 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     controller.addListener(_handleNewTvStateChanged);
     _newTvController = controller;
     _artPlayerStartupTimer?.cancel();
-    if (_currentUrl != null) {
-      // 手动选择 ArtPlayer 时给予更长的首播时间；仅在确实没有启动播放
-      // 且用户没有主动暂停时才回退，避免初始化/网络抖动导致过早切换。
-      final startupLimit = _engineMode == 'newTv'
-          ? const Duration(seconds: 45)
-          : const Duration(seconds: 25);
-      _artPlayerStartupTimer = Timer(startupLimit, () {
+
+    // 手动选择 ArtPlayer 时不因“等待时间过长”擅自切换内核。
+    // 只有 WebView/ArtPlayer 明确报告初始化或媒体致命错误时才进入回退判断。
+    // 智能自动模式仍保留启动超时保护。
+    if (_engineMode != 'newTv' && _currentUrl != null) {
+      _artPlayerStartupTimer = Timer(const Duration(seconds: 25), () {
         if (mounted &&
             !_playerDisposed &&
             _newTvController == controller &&
             !controller.isPlaying &&
-            !_userPausedPlayback) {
+            !_userPausedPlayback &&
+            controller.error == null) {
           unawaited(_fallbackToMediaKit(
-            TimeoutException('ArtPlayer 在 ${startupLimit.inSeconds} 秒内未能开始播放'),
+            TimeoutException('ArtPlayer 在 25 秒内未能开始播放'),
           ));
         }
       });
@@ -309,7 +309,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         // 手动选择 ArtPlayer 时更宽容：等待 HLS.js 自行恢复；只有错误持续存在、
         // 且仍未开始播放，才认为该源确实无法由 ArtPlayer 播放。
         final errorGrace = _engineMode == 'newTv'
-            ? const Duration(seconds: 15)
+            ? const Duration(seconds: 30)
             : const Duration(seconds: 6);
         _artPlayerErrorTimer ??= Timer(errorGrace, () {
           _artPlayerErrorTimer = null;
