@@ -366,7 +366,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     _errorSubscription = _player!.stream.error.listen((message) {
       if (!mounted) return;
-      _notifyPlaybackFailure(StateError(message), _dataSourceGeneration);
+      // Native errors may be recoverable; let the progress watchdog confirm a stall.
+      debugPrint('VideoPlayerWidget: media error: $message');
+      if (!_hasPlaybackStarted) {
+        _scheduleStartupWatchdog(_dataSourceGeneration);
+      } else if (_player?.state.playing == true) {
+        _scheduleProgressStallWatchdog(_dataSourceGeneration);
+      } else {
+        _schedulePlaybackStallWatchdog(_dataSourceGeneration);
+      }
     });
   }
 
@@ -582,7 +590,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   void _scheduleProgressStallWatchdog(int generation) {
     if (widget.live || _userPausedPlayback || !_hasPlaybackStarted) return;
     _progressWatchdogTimer?.cancel();
-    _progressWatchdogTimer = Timer(const Duration(seconds: 18), () {
+    _progressWatchdogTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted ||
           _playerDisposed ||
           generation != _dataSourceGeneration ||
@@ -600,7 +608,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       }
 
       _notifyPlaybackFailure(
-        StateError('播放进度连续 18 秒没有推进'),
+        StateError('播放进度连续 60 秒没有推进'),
         generation,
       );
     });
@@ -611,7 +619,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   void _schedulePlaybackStallWatchdog(int generation) {
     if (!_hasPlaybackStarted) return;
     _stallWatchdogTimer?.cancel();
-    _stallWatchdogTimer = Timer(const Duration(seconds: 12), () {
+    _stallWatchdogTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted ||
           _playerDisposed ||
           generation != _dataSourceGeneration ||
