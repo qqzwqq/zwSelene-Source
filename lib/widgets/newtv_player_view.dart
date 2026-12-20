@@ -162,10 +162,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
     final start = widget.startAt.inMilliseconds / 1000;
     return '''
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css">
 <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}.art-video-player .art-controls{display:none!important}.art-video-player .art-mask{display:none!important}</style>
-<script src="https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 </head><body><div id="player"></div><script>
 const source=$url, requestHeaders=$headers, initialPosition=$start;
 const sourceType = /\\.m3u8(?:\$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|\$)/i.test(source) ? 'm3u8' : '';
@@ -183,8 +180,28 @@ window.selenePlayer={
  setRate:({rate})=>{if(video)video.playbackRate=rate||1},
  setVolume:({volume})=>{if(video)video.volume=Math.max(0,Math.min(1,volume||0))}
 };
+function loadScript(urls){
+ return new Promise((resolve,reject)=>{
+  const attempt=(index)=>{
+   if(index>=urls.length){reject(new Error('无法加载脚本：'+urls.join(' / ')));return}
+   const script=document.createElement('script');script.src=urls[index];script.onload=resolve;
+   script.onerror=()=>{script.remove();attempt(index+1)};document.head.appendChild(script);
+  };attempt(0);
+ });
+}
+function loadStyle(urls){
+ return new Promise((resolve,reject)=>{
+  const attempt=(index)=>{
+   if(index>=urls.length){reject(new Error('无法加载播放器样式：'+urls.join(' / ')));return}
+   const link=document.createElement('link');link.rel='stylesheet';link.href=urls[index];link.onload=resolve;
+   link.onerror=()=>{link.remove();attempt(index+1)};document.head.appendChild(link);
+  };attempt(0);
+ });
+}
 function init(){
  try{
+  if(typeof Artplayer==='undefined')throw new Error('ArtPlayer 脚本未加载');
+  if(typeof Hls==='undefined')throw new Error('HLS.js 脚本未加载');
   art=new Artplayer({container:'#player',url:source,type:sourceType,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
    m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail(data.details);return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
   }});
@@ -194,7 +211,12 @@ function init(){
   setInterval(()=>send('state',{position:video.currentTime*1000||0,duration:video.duration*1000||0,playing:!video.paused}),500);
  }catch(e){fail(e)}
 }
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+Promise.all([
+ loadStyle(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css','https://unpkg.com/artplayer/dist/artplayer.css']),
+ loadScript(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.js','https://unpkg.com/artplayer/dist/artplayer.js']),
+ loadScript(['https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','https://unpkg.com/hls.js@1/dist/hls.min.js'])
+]).then(()=>{if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})
+.catch(error=>fail(error));
 </script></body></html>''';
   }
 
