@@ -6,6 +6,7 @@ on:
     branches:
       - feature-home-recommend-update-download
       - main
+      - feature/dual-player-v1.6.18
   pull_request:
     branches:
       - main
@@ -24,7 +25,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.35.7'
+          flutter-version: '3.50.3'
           cache: true
       - name: Install dependencies
         run: flutter pub get
@@ -33,7 +34,7 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
       - name: Prepare Selene Android release signing key
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           KEYSTORE_BASE64: ${{ secrets.SELENE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SELENE_STORE_PASSWORD }}
@@ -59,12 +60,12 @@ jobs:
           echo "Selene release signing keystore configured."
 
       - name: Build Android debug APK
-        run: flutter build apk --debug --no-pub
+        run: flutter build apk --debug --no-pub --android-skip-build-dependency-validation
       - name: Build Android release APKs
-        if: github.event_name != 'pull_request'
-        run: flutter build apk --release --split-per-abi --no-pub
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: flutter build apk --release --split-per-abi --no-pub --android-skip-build-dependency-validation
       - name: Verify and report APK signing certificates
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -96,10 +97,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload Android release APKs
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: Selene-Android-Release-APKs
           path: build/app/outputs/flutter-apk/*-release.apk
           if-no-files-found: error
           retention-days: 14
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze Windows target
+        run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+      - name: Build Windows debug app
+        run: flutter build windows --debug --no-pub

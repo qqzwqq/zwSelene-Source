@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -8,7 +9,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-android {
+extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
     namespace = "org.moontechlab.selene"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "29.0.14033849"
@@ -18,15 +19,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
-    }
-
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "org.moontechlab.selene"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -58,9 +52,7 @@ android {
             } else {
                 null
             }
-            
             // Keep media_kit's Android JNI/native player entry points intact.
-            // R8's aggressive shrinking/renaming can break native player initialization.
             isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles(
@@ -68,11 +60,16 @@ android {
                 "proguard-rules.pro"
             )
         }
-        
+
         debug {
-            // Keep debug builds fast
             isMinifyEnabled = false
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_11)
     }
 }
 

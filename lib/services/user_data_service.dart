@@ -11,6 +11,7 @@ class UserDataService {
   static const String _preferSpeedTestKey = 'prefer_speed_test';
   static const String _localSearchKey = 'local_search';
   static const String _isLocalModeKey = 'is_local_mode';
+  static const String _playbackEngineModeKey = 'playback_engine_mode';
   
   // 内存缓存
   static bool? _isLocalModeCache;
@@ -236,6 +237,23 @@ class UserDataService {
   static Future<bool> getLocalSearch() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_localSearchKey) ?? false;
+  }
+
+  /// 播放器内核模式：automatic / mediaKit / newTv。
+  static Future<String> getPlaybackEngineMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString(_playbackEngineModeKey) ?? 'automatic';
+    return const {'automatic', 'mediaKit', 'newTv'}.contains(value)
+        ? value
+        : 'automatic';
+  }
+
+  static Future<void> savePlaybackEngineMode(String mode) async {
+    if (!const {'automatic', 'mediaKit', 'newTv'}.contains(mode)) {
+      throw ArgumentError.value(mode, 'mode', 'Unsupported playback engine mode');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_playbackEngineModeKey, mode);
   }
 
   // 保存本地模式设置
