@@ -6,6 +6,7 @@ on:
     branches:
       - feature-home-recommend-update-download
       - main
+      - feature/dual-player-v1.6.18
   pull_request:
     branches:
       - main
