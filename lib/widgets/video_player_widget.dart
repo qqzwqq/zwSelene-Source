@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pip/pip.dart';
@@ -159,6 +160,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   FlutterMediaSession? _mediaSession;
   SeleneMediaSessionAdapter? _mediaSessionAdapter;
   bool _isPipMode = false;
+  static const MethodChannel _pipControlsChannel =
+      MethodChannel('org.moontechlab.selene/pip_controls');
   Future<void> _dataSourceChangeQueue = Future<void>.value();
   int _dataSourceGeneration = 0;
   Timer? _autoPlayRecoveryTimer;
@@ -179,6 +182,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     WidgetsBinding.instance.addObserver(this);
     _currentUrl = widget.url;
     _currentHeaders = widget.headers;
+    if (Platform.isAndroid) {
+      _pipControlsChannel.setMethodCallHandler(_handleNativePipMethod);
+    }
     _initializePlayer();
     _setupPip();
     _registerPipObserver();
@@ -309,6 +315,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     });
 
     _playingSubscription = _player!.stream.playing.listen((playing) {
+      if (_isPipMode) unawaited(_updateNativePipActions());
       if (!mounted) return;
       if (!playing) {
         // 首播尚未真正推进时仍属于启动缓冲阶段，不得按播放中断流处理。
@@ -774,7 +781,13 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _mediaSessionAdapter = adapter;
         session.bind(adapter);
       }
+      if (Platform.isAndroid) {
+        await _updateNativePipActions();
+      }
       await _pip.start();
+      if (Platform.isAndroid) {
+        await _updateNativePipActions();
+      }
     } catch (e) {
       debugPrint('Failed to enter PiP mode: $e');
       _setupPip();
@@ -837,6 +850,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) {
+      _pipControlsChannel.setMethodCallHandler(null);
+    }
     if (Platform.isAndroid || Platform.isIOS) {
       _pip.unregisterStateChangedObserver();
       _pip.dispose();
