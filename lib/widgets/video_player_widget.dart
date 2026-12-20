@@ -161,6 +161,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   String _engineMode = 'automatic';
   bool _didEngineFallback = false;
   Timer? _artPlayerStartupTimer;
+  Timer? _artPlayerErrorTimer;
   Duration _newTvStartAt = Duration.zero;
   bool _isInitialized = false;
   BoxFit _videoFit = BoxFit.contain;
@@ -288,10 +289,26 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   void _handleNewTvStateChanged() {
     if (!mounted || _playerDisposed) return;
-    if (_newTvController?.error case final message?) {
-      _artPlayerStartupTimer?.cancel();
-      unawaited(_fallbackToMediaKit(StateError(message)));
-      return;
+    final controller = _newTvController;
+    if (controller?.error case final message?) {
+      // Web 播放器可能先报告可恢复错误；给 HLS.js/浏览器留出恢复时间。
+      // 如果已经开始播放，则保留 ArtPlayer，不因单次错误切换内核。
+      if (controller!.isPlaying) {
+        controller.error = null;
+        _artPlayerErrorTimer?.cancel();
+      } else {
+        _artPlayerErrorTimer ??= Timer(const Duration(seconds: 6), () {
+          _artPlayerErrorTimer = null;
+          if (mounted && !_playerDisposed &&
+              identical(_newTvController, controller) &&
+              !controller.isPlaying &&
+              controller.error != null) {
+            unawaited(_fallbackToMediaKit(StateError(controller.error!)));
+          }
+        });
+      }
+    } else {
+      _artPlayerErrorTimer?.cancel();
     }
     if (_newTvController?.isReady == true) {
       _artPlayerStartupTimer?.cancel();
@@ -311,7 +328,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Future<void> _fallbackToMediaKit(Object error) async {
     if (_playerDisposed || _player != null || !mounted) return;
     _artPlayerStartupTimer?.cancel();
-    debugPrint('ArtPlayer 播放失败，自动回退 MediaKit：$error');
+    _artPlayerErrorTimer?.cancel();
+    debugPrint('ArtPlayer 确认无法播放，自动回退 MediaKit：$error');
     final oldController = _newTvController;
     _newTvController = null;
     oldController?.removeListener(_handleNewTvStateChanged);
@@ -1012,6 +1030,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
     _playerDisposed = true;
     _artPlayerStartupTimer?.cancel();
+    _artPlayerErrorTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
@@ -1245,7 +1264,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                       setState(() => _isLoadingVideo = false);
                       widget.onReady?.call();
                     },
-                    onError: (error) => unawaited(_fallbackToMediaKit(error)),
+                    onError: (error) {
+                      // WebView 资源加载错误不一定代表视频无法播放（例如可恢复的
+                      // CDN/脚本请求错误）；由 25 秒启动检测或播放器致命错误决定回退。
+                      debugPrint('ArtPlayer WebView 资源错误，继续尝试播放：$error');
+                    },
                   ),
                   if (_isLoadingVideo)
                     const Center(child: CircularProgressIndicator(color: Colors.white)),
