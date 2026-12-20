@@ -168,6 +168,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 </head><body><div id="player"></div><script>
 const source=$url, requestHeaders=$headers, initialPosition=$start;
+const sourceType = /\\.m3u8(?:$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|$)/i.test(source) ? 'm3u8' : '';
 let hls=null, art=null, video=null;
 function send(type, extra={}) {
  const payload=JSON.stringify({type,...extra});
@@ -184,7 +185,7 @@ window.selenePlayer={
 };
 function init(){
  try{
-  art=new Artplayer({container:'#player',url:source,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
+  art=new Artplayer({container:'#player',url:source,type:sourceType,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
    m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail(data.details);return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
   }});
   video=art.video;
