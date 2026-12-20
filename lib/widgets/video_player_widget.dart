@@ -288,6 +288,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
             !_playerDisposed &&
             _newTvController == controller &&
             !controller.isPlaying &&
+            !controller.isReady &&
             !_userPausedPlayback &&
             controller.error == null) {
           unawaited(_fallbackToMediaKit(
@@ -327,7 +328,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     } else {
       _artPlayerErrorTimer?.cancel();
     }
-    if (_newTvController?.isPlaying == true) {
+    if (_newTvController?.isPlaying == true ||
+        _newTvController?.isReady == true) {
       _artPlayerStartupTimer?.cancel();
     }
     final now = DateTime.now();
@@ -1276,6 +1278,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                     url: _currentUrl ?? '',
                     headers: _currentHeaders ?? const <String, String>{},
                     startAt: _newTvStartAt,
+                    live: widget.live,
                     controller: _newTvController!,
                     onReady: () {
                       if (!mounted) return;
