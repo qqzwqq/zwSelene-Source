@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'dlna_device_dialog.dart';
+import 'player_info_button.dart';
 
 // 带 hover 效果的按钮组件
 class HoverButton extends StatefulWidget {
@@ -692,7 +693,7 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                 duration: const Duration(milliseconds: 200),
                 child: IgnorePointer(
                   ignoring: !_controlsVisible,
-                  child: HoverButton(
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: 'MediaKit', iconSize: effectiveFullscreen ? 24 : 20), HoverButton(
                     onTap: () async {
                       _onUserInteraction();
                       await _showDLNADialog();
@@ -702,7 +703,7 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                       color: Colors.white,
                       size: effectiveFullscreen ? 24 : 20,
                     ),
-                  ),
+                  )]),
                 ),
               ),
             ),
