@@ -9,6 +9,8 @@ import 'package:gal/gal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_media_session/flutter_media_session.dart';
 import '../services/selene_media_session_adapter.dart';
+import '../services/user_data_service.dart';
+import 'newtv_player_view.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -86,20 +88,32 @@ class VideoPlayerWidgetController {
   }
 
   Future<void> seekTo(Duration position) async {
+    if (_state._newTvController != null) {
+      await _state._newTvController!.seek(position);
+      return;
+    }
     await _state._player?.seek(position);
   }
 
-  Duration? get currentPosition => _state._player?.state.position;
+  Duration? get currentPosition => _state._newTvController?.position ?? _state._player?.state.position;
 
-  Duration? get duration => _state._player?.state.duration;
+  Duration? get duration => _state._newTvController?.duration ?? _state._player?.state.duration;
 
-  bool get isPlaying => _state._player?.state.playing ?? false;
+  bool get isPlaying => _state._newTvController?.isPlaying ?? _state._player?.state.playing ?? false;
 
   Future<void> pause() async {
+    if (_state._newTvController != null) {
+      await _state._newTvController!.pause();
+      return;
+    }
     await _state._player?.pause();
   }
 
   Future<void> play() async {
+    if (_state._newTvController != null) {
+      await _state._newTvController!.play();
+      return;
+    }
     await _state._player?.play();
   }
 
@@ -118,6 +132,10 @@ class VideoPlayerWidgetController {
   double get playbackSpeed => _state._playbackSpeed.value;
 
   Future<void> setVolume(double volume) async {
+    if (_state._newTvController != null) {
+      await _state._newTvController!.setVolume(volume);
+      return;
+    }
     await _state._player?.setVolume(volume);
   }
 
@@ -138,6 +156,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     with WidgetsBindingObserver {
   Player? _player;
   VideoController? _videoController;
+  NewTvPlayerController? _newTvController;
+  String _activeEngine = 'MediaKit';
+  bool _didEngineFallback = false;
+  Duration _newTvStartAt = Duration.zero;
   bool _isInitialized = false;
   BoxFit _videoFit = BoxFit.contain;
   static const String _videoFitPreferenceKey = 'selene_video_fit';
@@ -207,20 +229,64 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   }
 
   Future<void> _initializePlayer() async {
-    if (_playerDisposed) {
+    if (_playerDisposed) return;
+    _loadVideoFitPreference();
+    final engineMode = await UserDataService.getPlaybackEngineMode();
+    if (!mounted || _playerDisposed) return;
+    if (engineMode == 'newTv') {
+      _activateNewTvPlayer();
+      if (!mounted || _playerDisposed) return;
+      setState(() => _isInitialized = true);
       return;
     }
-    _loadVideoFitPreference();
+    _activeEngine = 'MediaKit';
     _player = Player();
     _videoController = VideoController(_player!);
     _setupPlayerListeners();
-    if (_currentUrl != null) {
-      await _openCurrentMedia();
-    }
+    if (_currentUrl != null) await _openCurrentMedia();
     if (!mounted || _playerDisposed) return;
-    setState(() {
-      _isInitialized = true;
-    });
+    setState(() => _isInitialized = true);
+  }
+
+  void _activateNewTvPlayer() {
+    _activeEngine = 'ArtPlayer（HLS.js）';
+    final controller = NewTvPlayerController();
+    controller.addListener(_handleNewTvStateChanged);
+    _newTvController = controller;
+  }
+
+  void _handleNewTvStateChanged() {
+    if (!mounted || _playerDisposed) return;
+    if (_newTvController?.error case final message?) {
+      unawaited(_fallbackToMediaKit(StateError(message)));
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastProgressListenerUpdate) >= const Duration(seconds: 2)) {
+      _lastProgressListenerUpdate = now;
+      for (final listener in List<VoidCallback>.from(_progressListeners)) {
+        try { listener(); } catch (error) { debugPrint('播放进度监听回调失败：$error'); }
+      }
+    }
+    if (_newTvController?.isReady == true && _isLoadingVideo) {
+      setState(() => _isLoadingVideo = false);
+    }
+  }
+
+  Future<void> _fallbackToMediaKit(Object error) async {
+    if (_playerDisposed || _player != null || !mounted) return;
+    debugPrint('ArtPlayer 播放失败，自动回退 MediaKit：$error');
+    final oldController = _newTvController;
+    _newTvController = null;
+    oldController?.removeListener(_handleNewTvStateChanged);
+    oldController?.dispose();
+    _didEngineFallback = true;
+    _activeEngine = 'MediaKit（ArtPlayer 回退）';
+    _player = Player();
+    _videoController = VideoController(_player!);
+    _setupPlayerListeners();
+    if (mounted) setState(() { _isInitialized = true; _isLoadingVideo = true; });
+    if (_currentUrl != null) await _openCurrentMedia();
   }
 
   Future<void> _openCurrentMedia({Duration? startAt}) async {
@@ -409,6 +475,19 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) return;
 
     final generation = ++_dataSourceGeneration;
+    if (_newTvController != null) {
+      _currentUrl = url;
+      if (headers != null) _currentHeaders = headers;
+      _newTvStartAt = startAt ?? Duration.zero;
+      _userPausedPlayback = false;
+      if (mounted) setState(() => _isLoadingVideo = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _newTvController != null) {
+          unawaited(_newTvController!.seek(_newTvStartAt));
+        }
+      });
+      return;
+    }
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
@@ -700,6 +779,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   Future<void> _setPlaybackSpeed(double speed) async {
     _playbackSpeed.value = speed;
+    if (_newTvController != null) {
+      await _newTvController!.setRate(speed);
+      return;
+    }
     await _player?.setRate(speed);
   }
 
@@ -860,6 +943,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       debugPrint('关闭系统媒体会话失败: $error');
     }
     _mediaSession = null;
+    _newTvController?.removeListener(_handleNewTvStateChanged);
+    _newTvController?.dispose();
+    _newTvController = null;
     await _player?.dispose();
     _player = null;
     _videoController = null;
@@ -1055,6 +1141,103 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   @override
   Widget build(BuildContext context) {
+    if (_newTvController != null) {
+      return Container(
+        color: Colors.black,
+        child: _isInitialized
+            ? Stack(
+                fit: StackFit.expand,
+                children: [
+                  NewTvPlayerView(
+                    key: ValueKey('artplayer-${_currentUrl ?? 'empty'}'),
+                    url: _currentUrl ?? '',
+                    headers: _currentHeaders ?? const <String, String>{},
+                    startAt: _newTvStartAt,
+                    controller: _newTvController!,
+                    onReady: () {
+                      if (!mounted) return;
+                      setState(() => _isLoadingVideo = false);
+                      widget.onReady?.call();
+                    },
+                    onError: (error) => unawaited(_fallbackToMediaKit(error)),
+                  ),
+                  if (_isLoadingVideo)
+                    const Center(child: CircularProgressIndicator(color: Colors.white)),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: IconButton(
+                      tooltip: '播放器信息',
+                      icon: const Icon(Icons.info_outline, color: Colors.white),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: const Text('播放器信息'),
+                          content: Text('当前播放器：$_activeEngine\\n回退状态：${_didEngineFallback ? '已回退，原因：ArtPlayer 初始化或播放失败' : '未发生回退'}\\n画中画：ArtPlayer 模式暂不支持系统画中画'),
+                          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: SafeArea(
+                      top: false,
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: _newTvController!.isPlaying ? '暂停' : '播放',
+                            onPressed: () => _newTvController!.isPlaying
+                                ? unawaited(_newTvController!.pause())
+                                : unawaited(_newTvController!.play()),
+                            icon: Icon(_newTvController!.isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white),
+                          ),
+                          IconButton(
+                            tooltip: '后退 10 秒',
+                            onPressed: () => unawaited(_newTvController!.seek(
+                              _newTvController!.position - const Duration(seconds: 10),
+                            )),
+                            icon: const Icon(Icons.replay_10, color: Colors.white),
+                          ),
+                          Expanded(
+                            child: ListenableBuilder(
+                              listenable: _newTvController!,
+                              builder: (context, _) {
+                                final duration = _newTvController!.duration;
+                                final position = _newTvController!.position;
+                                final max = duration.inMilliseconds > 0 ? duration.inMilliseconds.toDouble() : 1.0;
+                                return Slider(
+                                  value: position.inMilliseconds.clamp(0, max.toInt()).toDouble(),
+                                  max: max,
+                                  onChanged: duration > Duration.zero
+                                      ? (value) => unawaited(_newTvController!.seek(Duration(milliseconds: value.round())))
+                                      : null,
+                                );
+                              },
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '快进 10 秒',
+                            onPressed: () => unawaited(_newTvController!.seek(
+                              _newTvController!.position + const Duration(seconds: 10),
+                            )),
+                            icon: const Icon(Icons.forward_10, color: Colors.white),
+                          ),
+                          if (widget.onPreviousEpisode != null)
+                            IconButton(onPressed: widget.onPreviousEpisode, icon: const Icon(Icons.skip_previous, color: Colors.white)),
+                          if (widget.onNextEpisode != null)
+                            IconButton(onPressed: widget.onNextEpisode, icon: const Icon(Icons.skip_next, color: Colors.white)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : const Center(child: CircularProgressIndicator(color: Colors.white)),
+      );
+    }
     return Container(
       color: Colors.black,
       child: _isInitialized && _videoController != null
