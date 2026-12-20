@@ -168,7 +168,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 </head><body><div id="player"></div><script>
 const source=$url, requestHeaders=$headers, initialPosition=$start;
-const sourceType = /\\.m3u8(?:$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|$)/i.test(source) ? 'm3u8' : '';
+const sourceType = /\\.m3u8(?:\$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|\$)/i.test(source) ? 'm3u8' : '';
 let hls=null, art=null, video=null;
 function send(type, extra={}) {
  const payload=JSON.stringify({type,...extra});
