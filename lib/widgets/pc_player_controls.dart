@@ -75,6 +75,7 @@ class PCPlayerControls extends StatefulWidget {
   final ValueChanged<BoxFit> onVideoFitChanged;
   final String playerEngineLabel;
   final String playerFallbackStatus;
+  final String? playerFailureReason;
 
   const PCPlayerControls({
     super.key,
@@ -102,6 +103,7 @@ class PCPlayerControls extends StatefulWidget {
     required this.onVideoFitChanged,
     this.playerEngineLabel = 'MediaKit',
     this.playerFallbackStatus = '未发生回退',
+    this.playerFailureReason,
   });
 
   @override
@@ -697,7 +699,7 @@ class _PCPlayerControlsState extends State<PCPlayerControls> {
                 duration: const Duration(milliseconds: 200),
                 child: IgnorePointer(
                   ignoring: !_controlsVisible,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: widget.playerEngineLabel, iconSize: effectiveFullscreen ? 24 : 20, fallbackStatus: widget.playerFallbackStatus), HoverButton(
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [PlayerInfoButton(engine: widget.playerEngineLabel, iconSize: effectiveFullscreen ? 24 : 20, fallbackStatus: widget.playerFallbackStatus, failureReason: widget.playerFailureReason), HoverButton(
                     onTap: () async {
                       _onUserInteraction();
                       await _showDLNADialog();
