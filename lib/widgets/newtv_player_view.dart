@@ -76,6 +76,7 @@ class NewTvPlayerView extends StatefulWidget {
 
 class _NewTvPlayerViewState extends State<NewTvPlayerView> {
   late final WebViewController _web;
+  bool _readyNotified = false;
 
   @override
   void initState() {
@@ -86,7 +87,10 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
         'SeleneBridge',
         onMessageReceived: (message) {
           widget.controller._handleMessage(message.message);
-          if (widget.controller.isReady) widget.onReady?.call();
+          if (widget.controller.isReady && !_readyNotified) {
+            _readyNotified = true;
+            widget.onReady?.call();
+          }
           if (widget.controller.error case final error?) widget.onError?.call(StateError(error));
         },
       )
@@ -124,7 +128,7 @@ window.selenePlayer={
 function init(){
  try{
   art=new Artplayer({container:'#player',url:source,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
-   m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
+   m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail(data.details);return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
   }});
   video=art.video;
   video.addEventListener('loadedmetadata',()=>{if(initialPosition>0)video.currentTime=initialPosition;send('ready')});
