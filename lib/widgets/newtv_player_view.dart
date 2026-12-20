@@ -166,7 +166,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}.art-video-player .art-controls{display:none!important}.art-video-player .art-mask{display:none!important}</style>
 </head><body><div id="player"></div><script>
-const source=$url, requestHeaders=$headers, initialPosition=$start, isLive=\${widget.live};
+const source=$url, requestHeaders=$headers, initialPosition=$start, isLive=${widget.live};
 const sourceType = /\\.m3u8(?:\$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|\$)/i.test(source) ? 'm3u8' : '';
 let hls=null, art=null, video=null;
 function send(type, extra={}) {
