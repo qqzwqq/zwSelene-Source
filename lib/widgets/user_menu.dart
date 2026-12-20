@@ -754,7 +754,7 @@ class _UserMenuState extends State<UserMenu> {
                       optionLabels: const {
                         'automatic': '智能自动选择（推荐）',
                         'mediaKit': 'MediaKit 原生播放器',
-                        'newTv': 'NewTV 网页播放器（ArtPlayer + HLS.js）',
+                        'newTv': 'ArtPlayer + HLS.js 播放器',
                       },
                       onChanged: (value) async {
                         await UserDataService.savePlaybackEngineMode(value);
