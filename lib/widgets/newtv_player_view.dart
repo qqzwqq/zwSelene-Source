@@ -1,26 +1,36 @@
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 
 /// Web-based NewTV playback surface.
 ///
-/// The Flutter layer owns controls and sends commands through [controller].
-/// The embedded page only hosts ArtPlayer + HLS.js and reports playback state.
+/// Flutter owns playback controls. Android/iOS/macOS use webview_flutter;
+/// Windows uses the texture-backed WebView2 implementation so Flutter
+/// controls can be painted above the video surface.
 class NewTvPlayerController extends ChangeNotifier {
-  WebViewController? _web;
+  Future<void> Function(String script)? _executeScript;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
   bool isPlaying = false;
   bool isReady = false;
   String? error;
 
-  void _attach(WebViewController controller) => _web = controller;
+  void _attach(Future<void> Function(String script) executeScript) {
+    _executeScript = executeScript;
+  }
+
+  void _detach() {
+    _executeScript = null;
+  }
 
   Future<void> _command(String name, [Map<String, Object?> args = const {}]) async {
-    final web = _web;
-    if (web == null) return;
+    final execute = _executeScript;
+    if (execute == null) return;
     final payload = jsonEncode(args);
-    await web.runJavaScript('window.selenePlayer && window.selenePlayer.$name($payload);');
+    await execute('window.selenePlayer && window.selenePlayer.$name($payload);');
   }
 
   Future<void> play() => _command('play');
@@ -47,7 +57,7 @@ class NewTvPlayerController extends ChangeNotifier {
       }
       notifyListeners();
     } catch (_) {
-      // Ignore malformed page messages; the WebView may emit console payloads.
+      // Ignore malformed page messages.
     }
   }
 }
@@ -75,39 +85,82 @@ class NewTvPlayerView extends StatefulWidget {
 }
 
 class _NewTvPlayerViewState extends State<NewTvPlayerView> {
-  late final WebViewController _web;
+  WebViewController? _web;
+  WebviewController? _windowsWeb;
+  bool _windowsInitialized = false;
   bool _readyNotified = false;
 
   @override
   void initState() {
     super.initState();
-    _web = WebViewController()
+    if (Platform.isWindows) {
+      _initializeWindowsWebView();
+    } else {
+      _initializeStandardWebView();
+    }
+  }
+
+  void _initializeStandardWebView() {
+    final web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(
         'SeleneBridge',
-        onMessageReceived: (message) {
-          widget.controller._handleMessage(message.message);
-          if (widget.controller.isReady && !_readyNotified) {
-            _readyNotified = true;
-            widget.onReady?.call();
-          }
-          if (widget.controller.error case final error?) widget.onError?.call(StateError(error));
-        },
+        onMessageReceived: (message) => _handleBridgeMessage(message.message),
       )
       ..setNavigationDelegate(NavigationDelegate(
         onWebResourceError: (error) {
           widget.onError?.call(StateError(error.description));
         },
       ));
-    widget.controller._attach(_web);
-    _loadPlayer();
+    _web = web;
+    widget.controller._attach(web.runJavaScript);
+    _loadHtml(web);
   }
 
-  Future<void> _loadPlayer() async {
+  Future<void> _initializeWindowsWebView() async {
+    final web = WebviewController();
+    _windowsWeb = web;
+    web.webMessage.listen((message) {
+      final raw = message is String ? message : jsonEncode(message);
+      _handleBridgeMessage(raw);
+    });
+    web.onLoadError.listen((error) {
+      widget.onError?.call(StateError('WebView2 页面加载失败：$error'));
+    });
+
+    try {
+      await web.initialize();
+      if (!mounted) {
+        await web.dispose();
+        return;
+      }
+      _windowsInitialized = true;
+      widget.controller._attach(web.executeScript);
+      await _loadWindowsHtml(web);
+      if (mounted) setState(() {});
+    } catch (error) {
+      widget.onError?.call(StateError(
+        'Windows WebView2 初始化失败，请安装 Microsoft Edge WebView2 Runtime：$error',
+      ));
+    }
+  }
+
+  void _handleBridgeMessage(String raw) {
+    widget.controller._handleMessage(raw);
+    if (widget.controller.isReady && !_readyNotified) {
+      _readyNotified = true;
+      widget.onReady?.call();
+    }
+    if (widget.controller.error case final error?) {
+      widget.onError?.call(StateError(error));
+    }
+  }
+
+  String _buildHtml() {
     final headers = jsonEncode(widget.headers);
     final url = jsonEncode(widget.url);
     final start = widget.startAt.inMilliseconds / 1000;
-    final html = '''
+    return '''
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css">
 <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}.art-video-player .art-controls{display:none!important}.art-video-player .art-mask{display:none!important}</style>
@@ -116,7 +169,11 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
 </head><body><div id="player"></div><script>
 const source=$url, requestHeaders=$headers, initialPosition=$start;
 let hls=null, art=null, video=null;
-function send(type, extra={}) { SeleneBridge.postMessage(JSON.stringify({type,...extra})); }
+function send(type, extra={}) {
+ const payload=JSON.stringify({type,...extra});
+ if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(payload);
+ else if(window.SeleneBridge) SeleneBridge.postMessage(payload);
+}
 function fail(error) { send('error',{message:String(error && error.message || error)}); }
 window.selenePlayer={
  play:()=>video&&video.play().catch(fail),
@@ -138,18 +195,52 @@ function init(){
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 </script></body></html>''';
-    await _web.loadHtmlString(html);
+  }
+
+  Future<void> _loadHtml(WebViewController web) async {
+    await web.loadHtmlString(_buildHtml());
+  }
+
+  Future<void> _loadWindowsHtml(WebviewController web) async {
+    await web.loadStringContent(_buildHtml());
   }
 
   @override
   void didUpdateWidget(covariant NewTvPlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      widget.controller._attach(_web);
+      if (_web != null) widget.controller._attach(_web!.runJavaScript);
+      if (_windowsWeb != null) widget.controller._attach(_windowsWeb!.executeScript);
     }
-    if (oldWidget.url != widget.url) _loadPlayer();
+    if (oldWidget.url != widget.url) {
+      if (_web != null) {
+        _loadHtml(_web!);
+      } else if (_windowsWeb != null && _windowsInitialized) {
+        _loadWindowsHtml(_windowsWeb!);
+      }
+    }
   }
 
   @override
-  Widget build(BuildContext context) => WebViewWidget(controller: _web);
+  void dispose() {
+    widget.controller._detach();
+    _windowsWeb?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (Platform.isWindows) {
+      if (!_windowsInitialized || _windowsWeb == null) {
+        return const ColoredBox(
+          color: Colors.black,
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+      return Webview(_windowsWeb!);
+    }
+    return _web == null
+        ? const ColoredBox(color: Colors.black)
+        : WebViewWidget(controller: _web!);
+  }
 }
