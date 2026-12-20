@@ -1006,9 +1006,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       _autoSwitchAttemptedSources.add(_sourceKey(failedDetail));
     }
     final livePositionSeconds = currentPosition?.inSeconds ?? 0;
-    final resumeSeconds = livePositionSeconds > 0
-        ? livePositionSeconds
-        : (_resumeStartAt?.inSeconds ?? 0);
+    final resumeSeconds = _resumeStartAt?.inSeconds ??
+        (livePositionSeconds > 0 ? livePositionSeconds : (_lastSavePosition ?? 0));
 
     if (mounted) {
       setState(() {
@@ -1162,9 +1161,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 延时三秒 seek 到 _resumeStartAt
     if (_resumeStartAt != null) {
       final tmpStartAt = _resumeStartAt;
-      _resumeStartAt = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && tmpStartAt != null) {
+        if (mounted && tmpStartAt != null && identical(_resumeStartAt, tmpStartAt)) {
           seekToProgress(tmpStartAt);
         }
       });
@@ -1191,6 +1189,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 只有播放时间轴越过本次启动/切源位置，才淡出加载蒙版。
     // 这样不会在首帧尚未出现、视频仍黑屏时提前撤掉等待动画。
     final position = currentPosition;
+    final pendingResume = _resumeStartAt;
+    if (pendingResume != null && position != null &&
+        position >= pendingResume && position <= pendingResume + const Duration(seconds: 5)) {
+      _resumeStartAt = null;
+    }
     if (_showSwitchLoadingOverlay &&
         position != null &&
         position > _loadingOverlayStartPosition + const Duration(milliseconds: 600)) {
@@ -1415,9 +1418,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 保存当前播放进度；首播尚未产生 position 时沿用待恢复位置。
     final livePositionSeconds = currentPosition?.inSeconds ?? 0;
     final currentProgress = resumePosition?.inSeconds ??
-        (livePositionSeconds > 0
-            ? livePositionSeconds
-            : (_resumeStartAt?.inSeconds ?? 0));
+        _resumeStartAt?.inSeconds ??
+        (livePositionSeconds > 0 ? livePositionSeconds : (_lastSavePosition ?? 0));
     final currentEpisode = currentEpisodeIndex;
 
     // 记录旧的源信息，用于删除播放记录

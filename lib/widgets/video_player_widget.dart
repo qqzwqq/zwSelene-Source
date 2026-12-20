@@ -366,7 +366,21 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     _errorSubscription = _player!.stream.error.listen((message) {
       if (!mounted) return;
-      _notifyPlaybackFailure(StateError(message), _dataSourceGeneration);
+      // Native errors may be recoverable; let the progress watchdog confirm a stall.
+      debugPrint('VideoPlayerWidget: media error: $message');
+      if (_hasCompleted || _userPausedPlayback) return;
+      if (!_hasPlaybackStarted) {
+        if (_startupWatchdogTimer?.isActive != true) {
+          _scheduleStartupWatchdog(_dataSourceGeneration);
+        }
+      } else if (_player?.state.playing == true) {
+        if (_progressWatchdogTimer?.isActive != true) {
+          _scheduleProgressStallWatchdog(_dataSourceGeneration);
+        }
+      } else if (_stallWatchdogTimer?.isActive != true) {
+        _scheduleAutoPlayRecovery(_dataSourceGeneration);
+        _schedulePlaybackStallWatchdog(_dataSourceGeneration);
+      }
     });
   }
 
@@ -582,7 +596,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   void _scheduleProgressStallWatchdog(int generation) {
     if (widget.live || _userPausedPlayback || !_hasPlaybackStarted) return;
     _progressWatchdogTimer?.cancel();
-    _progressWatchdogTimer = Timer(const Duration(seconds: 18), () {
+    _progressWatchdogTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted ||
           _playerDisposed ||
           generation != _dataSourceGeneration ||
@@ -600,7 +614,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       }
 
       _notifyPlaybackFailure(
-        StateError('播放进度连续 18 秒没有推进'),
+        StateError('播放进度连续 60 秒没有推进'),
         generation,
       );
     });
@@ -611,7 +625,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   void _schedulePlaybackStallWatchdog(int generation) {
     if (!_hasPlaybackStarted) return;
     _stallWatchdogTimer?.cancel();
-    _stallWatchdogTimer = Timer(const Duration(seconds: 12), () {
+    _stallWatchdogTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted ||
           _playerDisposed ||
           generation != _dataSourceGeneration ||
