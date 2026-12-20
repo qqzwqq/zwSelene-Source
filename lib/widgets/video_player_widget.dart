@@ -200,6 +200,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (widget.url != oldWidget.url && widget.url != null) {
       unawaited(_updateDataSource(widget.url!));
     }
+    // 当前集数变化时同步更新 PiP 上一集/下一集按钮的可用状态。
+    if (Platform.isAndroid && _isPipMode) {
+      unawaited(_updateNativePipActions());
+    }
   }
 
   Future<void> _initializePlayer() async {
