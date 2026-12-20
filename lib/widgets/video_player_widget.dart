@@ -160,6 +160,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   String _activeEngine = 'MediaKit';
   String _engineMode = 'automatic';
   bool _didEngineFallback = false;
+  String? _artPlayerFailureReason;
   Timer? _artPlayerStartupTimer;
   Timer? _artPlayerErrorTimer;
   Duration _newTvStartAt = Duration.zero;
@@ -351,6 +352,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     oldController?.removeListener(_handleNewTvStateChanged);
     oldController?.dispose();
     _didEngineFallback = true;
+    _artPlayerFailureReason = error.toString();
     _activeEngine = 'MediaKit（ArtPlayer 回退）';
     _player = Player();
     _videoController = VideoController(_player!);
@@ -1298,7 +1300,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         context: context,
                         builder: (context) => AlertDialog(
                           title: const Text('播放器信息'),
-                          content: Text('当前播放器：$_activeEngine\n回退状态：${_didEngineFallback ? '已回退，原因：ArtPlayer 初始化或播放失败' : '未发生回退'}\\n画中画：ArtPlayer 模式暂不支持系统画中画'),
+                          content: Text('当前播放器：$_activeEngine\n回退状态：${_didEngineFallback ? '已从 ArtPlayer 回退到 MediaKit' : '未发生回退'}${_artPlayerFailureReason == null ? '' : '\n回退原因：$_artPlayerFailureReason'}\n画中画：ArtPlayer 模式暂不支持系统画中画'),
                           actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
                         ),
                       ),
