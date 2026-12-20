@@ -261,6 +261,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 已知 source + id 时优先直取详情，避免首页/历史入口先等待全站搜索。
     // 详情不可用时再回退全局搜索；主动优选仍沿用原来的全源搜索与测速流程。
     final query = searchTitle.isNotEmpty ? searchTitle : videoTitle;
+    // 播放记录请求与片源详情并行，避免详情返回后再额外等待一次网络往返。
+    final playRecordsFuture = PageCacheService().getPlayRecords(context);
     final hasKnownSource =
         currentSource.isNotEmpty && currentID.isNotEmpty && !needPrefer;
     var loadAdditionalSourcesInBackground = false;
@@ -319,9 +321,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     int playEpisodeIndex = 0;
     int playTime = 0;
     if (mounted) {
-      final allPlayRecords = await PageCacheService().getPlayRecords(context);
+      final allPlayRecords = await playRecordsFuture;
       if (!_isActiveLoad(loadGeneration)) return;
-      // 查找是否有当前视频的播放记录
+      // 查找是否有当前视频的播放记录。该请求已与片源详情并行执行。
       if (allPlayRecords.success && allPlayRecords.data != null) {
         final matchingRecords = allPlayRecords.data!.where((record) =>
             record.id == currentID && record.source == currentSource);
