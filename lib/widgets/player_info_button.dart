@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 class PlayerInfoButton extends StatelessWidget {
   final String engine;
   final double iconSize;
+  final String fallbackStatus;
 
   const PlayerInfoButton({
     super.key,
     required this.engine,
     required this.iconSize,
+    this.fallbackStatus = '未发生回退',
   });
 
   @override
@@ -22,7 +24,7 @@ class PlayerInfoButton extends StatelessWidget {
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('播放器信息'),
-            content: Text('当前播放器：$engine\n回退状态：暂未检测'),
+            content: Text('当前播放器：$engine\n回退状态：$fallbackStatus'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
