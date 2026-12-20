@@ -39,6 +39,7 @@ class _UserMenuState extends State<UserMenu> {
   bool _preferSpeedTest = true;
   bool _localSearch = false;
   bool _isLocalMode = false;
+  String _playbackEngineMode = 'automatic';
 
   @override
   void initState() {
@@ -67,6 +68,7 @@ class _UserMenuState extends State<UserMenu> {
     final m3u8ProxyUrl = await UserDataService.getM3u8ProxyUrl();
     final preferSpeedTest = await UserDataService.getPreferSpeedTest();
     final localSearch = await UserDataService.getLocalSearch();
+    final playbackEngineMode = await UserDataService.getPlaybackEngineMode();
 
     if (mounted) {
       setState(() {
@@ -78,6 +80,7 @@ class _UserMenuState extends State<UserMenu> {
         _m3u8ProxyUrl = m3u8ProxyUrl;
         _preferSpeedTest = preferSpeedTest;
         _localSearch = localSearch;
+        _playbackEngineMode = playbackEngineMode;
       });
     }
   }
@@ -262,6 +265,7 @@ class _UserMenuState extends State<UserMenu> {
   }
 
   Widget _buildOptionSelector({
+    Map<String, String> optionLabels = const {},
     required String title,
     required String currentValue,
     required List<String> options,
@@ -380,7 +384,7 @@ class _UserMenuState extends State<UserMenu> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
-                            option,
+                            optionLabels[option] ?? option,
                             style: FontUtils.poppins(
                               fontSize: 16,
                               color: widget.isDarkMode
@@ -731,6 +735,33 @@ class _UserMenuState extends State<UserMenu> {
                       ),
                     ),
                     // 分割线
+                    Container(
+                      height: 1,
+                      color: widget.isDarkMode
+                          ? const Color(0xFF374151)
+                          : const Color(0xFFe5e7eb),
+                    ),
+                    // 播放器内核选择
+                    _buildOptionSelector(
+                      title: '播放器内核',
+                      currentValue: _playbackEngineMode,
+                      options: const [
+                        'automatic',
+                        'mediaKit',
+                        'newTv',
+                      ],
+                      optionLabels: const {
+                        'automatic': '智能自动选择（推荐）',
+                        'mediaKit': 'MediaKit 原生播放器',
+                        'newTv': 'NewTV 网页播放器（ArtPlayer + HLS.js）',
+                      },
+                      onChanged: (value) async {
+                        await UserDataService.savePlaybackEngineMode(value);
+                        if (!mounted) return;
+                        setState(() => _playbackEngineMode = value);
+                      },
+                      icon: LucideIcons.monitorPlay,
+                    ),
                     Container(
                       height: 1,
                       color: widget.isDarkMode
