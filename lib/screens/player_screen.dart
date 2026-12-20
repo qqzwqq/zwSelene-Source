@@ -1208,6 +1208,25 @@ class _PlayerScreenState extends State<PlayerScreen>
     _checkAndSaveProgress();
   }
 
+  /// 处理上一集按钮点击（同时供 Android 画中画媒体会话调用）
+  void _onPreviousEpisode() {
+    if (currentDetail == null) return;
+
+    if (currentEpisodeIndex <= 0) {
+      _showToast('已经是第一集了');
+      return;
+    }
+
+    setState(() {
+      _showSwitchLoadingOverlay = true;
+      _switchLoadingMessage = '切换选集...';
+    });
+
+    _saveProgress(force: true, scene: '上一集按钮');
+    final previousIndex = currentEpisodeIndex - 1;
+    startPlay(previousIndex, 0, resetAutoSwitchAttempts: true);
+  }
+
   /// 处理下一集按钮点击
   void _onNextEpisode() {
     if (currentDetail == null) return;
@@ -1566,6 +1585,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             onPlaybackError: _onVideoPlayerError,
             onPlaybackFailure: _handlePlaybackFailure,
             onNextEpisode: _onNextEpisode,
+            onPreviousEpisode: _onPreviousEpisode,
             onVideoCompleted: _onVideoCompleted,
             onPause: () {
               // 暂停时保存进度
