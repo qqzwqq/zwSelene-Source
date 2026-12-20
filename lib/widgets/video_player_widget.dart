@@ -753,6 +753,38 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     ));
   }
 
+  Future<void> _handleNativePipMethod(MethodCall call) async {
+    if (call.method != 'action' || _playerDisposed) return;
+    switch (call.arguments as String?) {
+      case 'play':
+        await _player?.play();
+        break;
+      case 'pause':
+        await _player?.pause();
+        break;
+      case 'previous':
+        widget.onPreviousEpisode?.call();
+        break;
+      case 'next':
+        widget.onNextEpisode?.call();
+        break;
+    }
+  }
+
+  Future<void> _updateNativePipActions() async {
+    if (!Platform.isAndroid || _player == null || _playerDisposed) return;
+    try {
+      await _pipControlsChannel.invokeMethod<void>('setActions', {
+        'isPlaying': _player!.state.playing,
+        'hasPrevious': (widget.currentEpisodeIndex ?? 0) > 0 &&
+            widget.onPreviousEpisode != null,
+        'hasNext': !widget.isLastEpisode && widget.onNextEpisode != null,
+      });
+    } catch (error) {
+      debugPrint('更新 Android 画中画按钮失败: $error');
+    }
+  }
+
   Future<void> _enterPipMode() async {
     debugPrint('_enterPipMode');
     try {
