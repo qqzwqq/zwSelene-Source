@@ -25,6 +25,7 @@ class VideoPlayerWidget extends StatefulWidget {
   final ValueChanged<Object>? onPlaybackFailure;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onPreviousEpisode;
+  final VoidCallback? onPreviousEpisode;
   final VoidCallback? onVideoCompleted;
   final VoidCallback? onPause;
   final bool isLastEpisode;
@@ -49,6 +50,7 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onPlaybackError,
     this.onPlaybackFailure,
     this.onNextEpisode,
+    this.onPreviousEpisode,
     this.onPreviousEpisode,
     this.onVideoCompleted,
     this.onPause,
@@ -766,7 +768,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
           title: widget.currentEpisodeIndex == null
               ? (widget.videoTitle ?? 'Selene')
               : '${widget.videoTitle ?? 'Selene'} - 第${widget.currentEpisodeIndex! + 1}集',
-          onNext: () => widget.onNextEpisode?.call(),
+          onNext: widget.isLastEpisode ? null : widget.onNextEpisode,
+          onPrevious: (widget.currentEpisodeIndex ?? 0) > 0
+              ? widget.onPreviousEpisode
+              : null,
           onPrevious: widget.onPreviousEpisode,
         );
         _mediaSessionAdapter = adapter;
