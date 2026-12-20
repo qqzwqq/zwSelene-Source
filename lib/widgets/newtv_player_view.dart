@@ -71,6 +71,7 @@ class NewTvPlayerView extends StatefulWidget {
     this.startAt = Duration.zero,
     this.onReady,
     this.onError,
+    this.live = false,
   });
 
   final String url;
@@ -79,6 +80,7 @@ class NewTvPlayerView extends StatefulWidget {
   final NewTvPlayerController controller;
   final VoidCallback? onReady;
   final ValueChanged<Object>? onError;
+  final bool live;
 
   @override
   State<NewTvPlayerView> createState() => _NewTvPlayerViewState();
@@ -164,7 +166,7 @@ class _NewTvPlayerViewState extends State<NewTvPlayerView> {
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}.art-video-player .art-controls{display:none!important}.art-video-player .art-mask{display:none!important}</style>
 </head><body><div id="player"></div><script>
-const source=$url, requestHeaders=$headers, initialPosition=$start;
+const source=$url, requestHeaders=$headers, initialPosition=$start, isLive=\${widget.live};
 const sourceType = /\\.m3u8(?:\$|[?#])/i.test(source) || /[?&](?:format|type)=m3u8(?:&|\$)/i.test(source) ? 'm3u8' : '';
 let hls=null, art=null, video=null;
 function send(type, extra={}) {
@@ -201,12 +203,17 @@ function loadStyle(urls){
 function init(){
  try{
   if(typeof Artplayer==='undefined')throw new Error('ArtPlayer 脚本未加载');
-  if(typeof Hls==='undefined')throw new Error('HLS.js 脚本未加载');
-  art=new Artplayer({container:'#player',url:source,type:sourceType,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
+  if(sourceType==='m3u8' && typeof Hls==='undefined')throw new Error('HLS.js 脚本未加载');
+  art=new Artplayer({container:'#player',url:source,type:sourceType,isLive:isLive,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
    m3u8:(video,url)=>{if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail(data.details);return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail(data.details)}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS')}
   }});
   video=art.video;
-  video.addEventListener('loadedmetadata',()=>{if(initialPosition>0)video.currentTime=initialPosition;send('ready')});
+  const notifyReady=()=>send('ready');
+  art.on('ready',notifyReady);
+  art.on('video:canplay',notifyReady);
+  video.addEventListener('loadedmetadata',()=>{if(initialPosition>0)video.currentTime=initialPosition;notifyReady()});
+  video.addEventListener('canplay',notifyReady);
+  video.addEventListener('playing',notifyReady);
   video.addEventListener('error',()=>fail(video.error?.message||'视频加载失败'));
   setInterval(()=>send('state',{position:video.currentTime*1000||0,duration:video.duration*1000||0,playing:!video.paused}),500);
  }catch(e){fail(e)}
@@ -214,7 +221,9 @@ function init(){
 Promise.all([
  loadStyle(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.css','https://unpkg.com/artplayer/dist/artplayer.css']),
  loadScript(['https://cdn.jsdelivr.net/npm/artplayer/dist/artplayer.js','https://unpkg.com/artplayer/dist/artplayer.js']),
- loadScript(['https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','https://unpkg.com/hls.js@1/dist/hls.min.js'])
+ sourceType==='m3u8'
+  ? loadScript(['https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','https://unpkg.com/hls.js@1/dist/hls.min.js'])
+  : Promise.resolve()
 ]).then(()=>{if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})
 .catch(error=>fail(error));
 </script></body></html>''';
