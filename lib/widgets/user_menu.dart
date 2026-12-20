@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -172,6 +173,57 @@ class _UserMenuState extends State<UserMenu> {
         widget.onClose?.call();
       }
     }
+  }
+
+  Future<void> _showReleaseHistory() async {
+    final history = VersionService.fetchReleaseHistory();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('更新说明'),
+        content: SizedBox(
+          width: 520,
+          height: 480,
+          child: FutureBuilder<List<Map<String, dynamic>>>(
+            future: history,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) {
+                return const Center(child: Text('加载更新说明失败，请检查网络后重试'));
+              }
+              final releases = snapshot.data ?? [];
+              if (releases.isEmpty) {
+                return const Center(child: Text('暂无更新记录'));
+              }
+              return ListView.separated(
+                itemCount: releases.length,
+                separatorBuilder: (_, __) => const Divider(),
+                itemBuilder: (context, index) {
+                  final release = releases[index];
+                  final date = (release['published_at'] ?? '').toString().split('T').first;
+                  final notes = (release['body'] ?? '').toString().trim();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${release['tag_name'] ?? ''}  $date',
+                        style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 8),
+                      GptMarkdown(notes.isEmpty ? '该版本暂无更新说明' : notes),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭')),
+        ],
+      ),
+    );
   }
 
   Future<void> _handleCheckUpdate() async {
@@ -962,6 +1014,11 @@ class _UserMenuState extends State<UserMenu> {
                       color: widget.isDarkMode
                           ? const Color(0xFF374151)
                           : const Color(0xFFe5e7eb),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.article_outlined, color: Color(0xFF3b82f6)),
+                      title: const Text('更新说明'),
+                      onTap: _showReleaseHistory,
                     ),
                     // 检查更新按钮
                     Material(
