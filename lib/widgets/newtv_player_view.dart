@@ -219,7 +219,7 @@ function init(){
   failureStage='artplayer-init';
   if(typeof Artplayer==='undefined')throw new Error('ArtPlayer 脚本未加载');
   if(sourceType==='m3u8' && typeof Hls==='undefined')throw new Error('HLS.js 脚本未加载');
-  art=new Artplayer({container:'#player',url:source,type:sourceType,isLive:isLive,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:false,customType:{
+  art=new Artplayer({container:'#player',url:source,type:sourceType,isLive:isLive,autoplay:true,muted:false,playsInline:true,setting:false,hotkey:false,fullscreen:false,fullscreenWeb:false,contextmenu:[],customType:{
    m3u8:(video,url)=>{failureStage='hls-init';if(Hls.isSupported()){hls=new Hls({enableWorker:true,lowLatencyMode:false,xhrSetup:(xhr)=>{for(const [key,value] of Object.entries(requestHeaders||{}))xhr.setRequestHeader(key,value)}});hls.loadSource(url);hls.attachMedia(video);let recoveries=0;hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){if(recoveries++>=3){fail('fatal '+data.type+'/'+data.details,'hls-fatal');return}if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hls.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else fail('fatal '+data.type+'/'+data.details,'hls-fatal')}})}else if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else fail('浏览器不支持 HLS','hls-support')}
   }});
   failureStage='media-load';
