@@ -272,16 +272,25 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   void _activateNewTvPlayer() {
     _activeEngine = 'ArtPlayer（HLS.js）';
+    _userPausedPlayback = false;
     final controller = NewTvPlayerController();
     controller.addListener(_handleNewTvStateChanged);
     _newTvController = controller;
     _artPlayerStartupTimer?.cancel();
     if (_currentUrl != null) {
-      _artPlayerStartupTimer = Timer(const Duration(seconds: 25), () {
-        if (mounted && !_playerDisposed && _newTvController == controller &&
-            !controller.isReady && controller.error == null) {
+      // 手动选择 ArtPlayer 时给予更长的首播时间；仅在确实没有启动播放
+      // 且用户没有主动暂停时才回退，避免初始化/网络抖动导致过早切换。
+      final startupLimit = _engineMode == 'newTv'
+          ? const Duration(seconds: 45)
+          : const Duration(seconds: 25);
+      _artPlayerStartupTimer = Timer(startupLimit, () {
+        if (mounted &&
+            !_playerDisposed &&
+            _newTvController == controller &&
+            !controller.isPlaying &&
+            !_userPausedPlayback) {
           unawaited(_fallbackToMediaKit(
-            TimeoutException('ArtPlayer 在 25 秒内未能完成初始化'),
+            TimeoutException('ArtPlayer 在 ${startupLimit.inSeconds} 秒内未能开始播放'),
           ));
         }
       });
@@ -292,17 +301,23 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (!mounted || _playerDisposed) return;
     final controller = _newTvController;
     if (controller?.error case final message?) {
-      // Web 播放器可能先报告可恢复错误；给 HLS.js/浏览器留出恢复时间。
-      // 如果已经开始播放，则保留 ArtPlayer，不因单次错误切换内核。
+      // 已经进入播放状态时，单次媒体/网络错误不应切换内核。
       if (controller!.isPlaying) {
         controller.error = null;
         _artPlayerErrorTimer?.cancel();
-      } else {
-        _artPlayerErrorTimer ??= Timer(const Duration(seconds: 6), () {
+      } else if (!_userPausedPlayback) {
+        // 手动选择 ArtPlayer 时更宽容：等待 HLS.js 自行恢复；只有错误持续存在、
+        // 且仍未开始播放，才认为该源确实无法由 ArtPlayer 播放。
+        final errorGrace = _engineMode == 'newTv'
+            ? const Duration(seconds: 15)
+            : const Duration(seconds: 6);
+        _artPlayerErrorTimer ??= Timer(errorGrace, () {
           _artPlayerErrorTimer = null;
-          if (mounted && !_playerDisposed &&
+          if (mounted &&
+              !_playerDisposed &&
               identical(_newTvController, controller) &&
               !controller.isPlaying &&
+              !_userPausedPlayback &&
               controller.error != null) {
             unawaited(_fallbackToMediaKit(StateError(controller.error!)));
           }
@@ -1299,9 +1314,17 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         children: [
                           IconButton(
                             tooltip: _newTvController!.isPlaying ? '暂停' : '播放',
-                            onPressed: () => _newTvController!.isPlaying
-                                ? unawaited(_newTvController!.pause())
-                                : unawaited(_newTvController!.play()),
+                            onPressed: () {
+                              if (_newTvController!.isPlaying) {
+                                _userPausedPlayback = true;
+                                _artPlayerStartupTimer?.cancel();
+                                _artPlayerErrorTimer?.cancel();
+                                unawaited(_newTvController!.pause());
+                              } else {
+                                _userPausedPlayback = false;
+                                unawaited(_newTvController!.play());
+                              }
+                            },
                             icon: Icon(_newTvController!.isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white),
                           ),
                           IconButton(
