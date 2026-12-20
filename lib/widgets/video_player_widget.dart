@@ -761,7 +761,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _mediaSessionAdapter?.unbind();
         final adapter = SeleneMediaSessionAdapter(
           player: _player!,
-          title: widget.videoTitle ?? 'Selene',
+          title: widget.currentEpisodeIndex == null
+              ? (widget.videoTitle ?? 'Selene')
+              : '${widget.videoTitle ?? 'Selene'} - 第${widget.currentEpisodeIndex! + 1}集',
           onNext: () => widget.onNextEpisode?.call(),
         );
         _mediaSessionAdapter = adapter;
