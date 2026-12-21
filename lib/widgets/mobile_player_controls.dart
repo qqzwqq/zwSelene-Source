@@ -33,9 +33,6 @@ class MobilePlayerControls extends StatefulWidget {
   final bool isPipMode;
   final BoxFit videoFit;
   final ValueChanged<BoxFit> onVideoFitChanged;
-  final String playerEngineLabel;
-  final String playerFallbackStatus;
-  final String? playerFailureReason;
 
   const MobilePlayerControls({
     super.key,
@@ -63,9 +60,6 @@ class MobilePlayerControls extends StatefulWidget {
     required this.isPipMode,
     required this.videoFit,
     required this.onVideoFitChanged,
-    this.playerEngineLabel = 'MediaKit',
-    this.playerFallbackStatus = '未发生回退',
-    this.playerFailureReason,
   });
 
   @override
