@@ -9,8 +9,6 @@ import 'package:gal/gal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_media_session/flutter_media_session.dart';
 import '../services/selene_media_session_adapter.dart';
-import '../services/user_data_service.dart';
-import 'newtv_player_view.dart';
 import '../services/video_download_service.dart';
 import 'mobile_player_controls.dart';
 import 'pc_player_controls.dart';
@@ -88,32 +86,20 @@ class VideoPlayerWidgetController {
   }
 
   Future<void> seekTo(Duration position) async {
-    if (_state._newTvController != null) {
-      await _state._newTvController!.seek(position);
-      return;
-    }
     await _state._player?.seek(position);
   }
 
-  Duration? get currentPosition => _state._newTvController?.position ?? _state._player?.state.position;
+  Duration? get currentPosition => _state._player?.state.position;
 
-  Duration? get duration => _state._newTvController?.duration ?? _state._player?.state.duration;
+  Duration? get duration => _state._player?.state.duration;
 
-  bool get isPlaying => _state._newTvController?.isPlaying ?? _state._player?.state.playing ?? false;
+  bool get isPlaying => _state._player?.state.playing ?? false;
 
   Future<void> pause() async {
-    if (_state._newTvController != null) {
-      await _state._newTvController!.pause();
-      return;
-    }
     await _state._player?.pause();
   }
 
   Future<void> play() async {
-    if (_state._newTvController != null) {
-      await _state._newTvController!.play();
-      return;
-    }
     await _state._player?.play();
   }
 
@@ -132,10 +118,6 @@ class VideoPlayerWidgetController {
   double get playbackSpeed => _state._playbackSpeed.value;
 
   Future<void> setVolume(double volume) async {
-    if (_state._newTvController != null) {
-      await _state._newTvController!.setVolume(volume);
-      return;
-    }
     await _state._player?.setVolume(volume);
   }
 
@@ -156,14 +138,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     with WidgetsBindingObserver {
   Player? _player;
   VideoController? _videoController;
-  NewTvPlayerController? _newTvController;
-  String _activeEngine = 'MediaKit';
-  String _engineMode = 'automatic';
-  bool _didEngineFallback = false;
-  String? _artPlayerFailureReason;
-  Timer? _artPlayerStartupTimer;
-  Timer? _artPlayerErrorTimer;
-  Duration _newTvStartAt = Duration.zero;
   bool _isInitialized = false;
   BoxFit _videoFit = BoxFit.contain;
   static const String _videoFitPreferenceKey = 'selene_video_fit';
@@ -232,135 +206,16 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
-  bool _isHlsStream(String? url) {
-    if (url == null || url.isEmpty) return false;
-    final uri = Uri.tryParse(url);
-    if (uri == null) return false;
-    final path = uri.path.toLowerCase();
-    final format = uri.queryParameters['format']?.toLowerCase();
-    final type = uri.queryParameters['type']?.toLowerCase();
-    return path.endsWith('.m3u8') || format == 'm3u8' || type == 'm3u8';
-  }
-
-  bool _shouldUseArtPlayer(String? url) {
-    if (_engineMode == 'newTv') return true;
-    if (_engineMode == 'mediaKit') return false;
-    return _isHlsStream(url);
-  }
-
   Future<void> _initializePlayer() async {
     if (_playerDisposed) return;
     _loadVideoFitPreference();
-    _engineMode = 'mediaKit'; // ArtPlayer 已从正式版移除，统一使用 MediaKit。
     if (!mounted || _playerDisposed) return;
-    if (_shouldUseArtPlayer(_currentUrl)) {
-      _activateNewTvPlayer();
-      if (!mounted || _playerDisposed) return;
-      setState(() {
-        _isInitialized = true;
-        _isLoadingVideo = _currentUrl != null;
-      });
-      return;
-    }
-    _activeEngine = 'MediaKit';
     _player = Player();
     _videoController = VideoController(_player!);
     _setupPlayerListeners();
     if (_currentUrl != null) await _openCurrentMedia();
     if (!mounted || _playerDisposed) return;
     setState(() => _isInitialized = true);
-  }
-
-  void _activateNewTvPlayer() {
-    _activeEngine = 'ArtPlayer（HLS.js）';
-    _userPausedPlayback = false;
-    final controller = NewTvPlayerController();
-    controller.addListener(_handleNewTvStateChanged);
-    _newTvController = controller;
-    _artPlayerStartupTimer?.cancel();
-
-    // 手动选择 ArtPlayer 时不因“等待时间过长”擅自切换内核。
-    // 只有 WebView/ArtPlayer 明确报告初始化或媒体致命错误时才进入回退判断。
-    // 智能自动模式仍保留启动超时保护。
-    if (_engineMode != 'newTv' && _currentUrl != null) {
-      _artPlayerStartupTimer = Timer(const Duration(seconds: 25), () {
-        if (mounted &&
-            !_playerDisposed &&
-            _newTvController == controller &&
-            !controller.isPlaying &&
-            !controller.isReady &&
-            !_userPausedPlayback &&
-            controller.error == null) {
-          unawaited(_fallbackToMediaKit(
-            TimeoutException('ArtPlayer 在 25 秒内未能开始播放'),
-          ));
-        }
-      });
-    }
-  }
-
-  void _handleNewTvStateChanged() {
-    if (!mounted || _playerDisposed) return;
-    final controller = _newTvController;
-    if (controller?.error != null) {
-      // 已经进入播放状态时，单次媒体/网络错误不应切换内核。
-      if (controller!.isPlaying) {
-        controller.error = null;
-        _artPlayerErrorTimer?.cancel();
-      } else if (!_userPausedPlayback) {
-        // 手动选择 ArtPlayer 时更宽容：等待 HLS.js 自行恢复；只有错误持续存在、
-        // 且仍未开始播放，才认为该源确实无法由 ArtPlayer 播放。
-        final errorGrace = _engineMode == 'newTv'
-            ? const Duration(seconds: 30)
-            : const Duration(seconds: 6);
-        _artPlayerErrorTimer ??= Timer(errorGrace, () {
-          _artPlayerErrorTimer = null;
-          if (mounted &&
-              !_playerDisposed &&
-              identical(_newTvController, controller) &&
-              !controller.isPlaying &&
-              !_userPausedPlayback &&
-              controller.error != null) {
-            unawaited(_fallbackToMediaKit(StateError(controller.error!)));
-          }
-        });
-      }
-    } else {
-      _artPlayerErrorTimer?.cancel();
-    }
-    if (_newTvController?.isPlaying == true ||
-        _newTvController?.isReady == true) {
-      _artPlayerStartupTimer?.cancel();
-    }
-    final now = DateTime.now();
-    if (now.difference(_lastProgressListenerUpdate) >= const Duration(seconds: 2)) {
-      _lastProgressListenerUpdate = now;
-      for (final listener in List<VoidCallback>.from(_progressListeners)) {
-        try { listener(); } catch (error) { debugPrint('播放进度监听回调失败：$error'); }
-      }
-    }
-    if (_newTvController?.isReady == true && _isLoadingVideo) {
-      setState(() => _isLoadingVideo = false);
-    }
-  }
-
-  Future<void> _fallbackToMediaKit(Object error) async {
-    if (_playerDisposed || _player != null || !mounted) return;
-    _artPlayerStartupTimer?.cancel();
-    _artPlayerErrorTimer?.cancel();
-    debugPrint('ArtPlayer 确认无法播放，自动回退 MediaKit：$error');
-    final oldController = _newTvController;
-    _newTvController = null;
-    oldController?.removeListener(_handleNewTvStateChanged);
-    oldController?.dispose();
-    _didEngineFallback = true;
-    _artPlayerFailureReason = error.toString();
-    _activeEngine = 'MediaKit（ArtPlayer 回退）';
-    _player = Player();
-    _videoController = VideoController(_player!);
-    _setupPlayerListeners();
-    if (mounted) setState(() { _isInitialized = true; _isLoadingVideo = true; });
-    if (_currentUrl != null) await _openCurrentMedia();
   }
 
   Future<void> _openCurrentMedia({Duration? startAt}) async {
@@ -549,69 +404,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     if (_playerDisposed) return;
 
     final generation = ++_dataSourceGeneration;
-    final wantsArtPlayer = _shouldUseArtPlayer(url);
-    final isArtPlayerActive = _newTvController != null;
-    if (wantsArtPlayer != isArtPlayerActive) {
-      _autoPlayRecoveryTimer?.cancel();
-      _startupWatchdogTimer?.cancel();
-      _stallWatchdogTimer?.cancel();
-      _progressWatchdogTimer?.cancel();
-      _userPausedPlayback = false;
-      _currentUrl = url;
-      if (headers != null) _currentHeaders = headers;
-      _newTvStartAt = startAt ?? Duration.zero;
-      _artPlayerStartupTimer?.cancel();
-
-      if (wantsArtPlayer) {
-        await _positionSubscription?.cancel();
-        await _playingSubscription?.cancel();
-        await _completedSubscription?.cancel();
-        await _durationSubscription?.cancel();
-        await _errorSubscription?.cancel();
-        await _player?.dispose();
-        _player = null;
-        _videoController = null;
-        _activateNewTvPlayer();
-        if (mounted) {
-          setState(() {
-            _isInitialized = true;
-            _isLoadingVideo = true;
-            _didEngineFallback = false;
-          });
-        }
-      } else {
-        final oldController = _newTvController;
-        _newTvController = null;
-        oldController?.removeListener(_handleNewTvStateChanged);
-        oldController?.dispose();
-        _player = Player();
-        _videoController = VideoController(_player!);
-        _setupPlayerListeners();
-        if (mounted) {
-          setState(() {
-            _isInitialized = true;
-            _isLoadingVideo = true;
-            _didEngineFallback = false;
-            _activeEngine = 'MediaKit';
-          });
-        }
-        await _openCurrentMedia(startAt: startAt);
-      }
-      return;
-    }
-    if (_newTvController != null) {
-      _currentUrl = url;
-      if (headers != null) _currentHeaders = headers;
-      _newTvStartAt = startAt ?? Duration.zero;
-      _userPausedPlayback = false;
-      if (mounted) setState(() => _isLoadingVideo = true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _newTvController != null) {
-          unawaited(_newTvController!.seek(_newTvStartAt));
-        }
-      });
-      return;
-    }
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
@@ -903,10 +695,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   Future<void> _setPlaybackSpeed(double speed) async {
     _playbackSpeed.value = speed;
-    if (_newTvController != null) {
-      await _newTvController!.setRate(speed);
-      return;
-    }
     await _player?.setRate(speed);
   }
 
@@ -1049,8 +837,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       return;
     }
     _playerDisposed = true;
-    _artPlayerStartupTimer?.cancel();
-    _artPlayerErrorTimer?.cancel();
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
@@ -1069,9 +855,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       debugPrint('关闭系统媒体会话失败: $error');
     }
     _mediaSession = null;
-    _newTvController?.removeListener(_handleNewTvStateChanged);
-    _newTvController?.dispose();
-    _newTvController = null;
     await _player?.dispose();
     _player = null;
     _videoController = null;
@@ -1267,115 +1050,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
   @override
   Widget build(BuildContext context) {
-    if (_newTvController != null) {
-      return Container(
-        color: Colors.black,
-        child: _isInitialized
-            ? Stack(
-                fit: StackFit.expand,
-                children: [
-                  NewTvPlayerView(
-                    url: _currentUrl ?? '',
-                    headers: _currentHeaders ?? const <String, String>{},
-                    startAt: _newTvStartAt,
-                    live: widget.live,
-                    controller: _newTvController!,
-                    onReady: () {
-                      if (!mounted) return;
-                      setState(() => _isLoadingVideo = false);
-                      widget.onReady?.call();
-                    },
-                    onError: (error) {
-                      // WebView 资源加载错误不一定代表视频无法播放（例如可恢复的
-                      // CDN/脚本请求错误）；由 25 秒启动检测或播放器致命错误决定回退。
-                      debugPrint('ArtPlayer WebView 资源错误，继续尝试播放：$error');
-                    },
-                  ),
-                  if (_isLoadingVideo)
-                    const Center(child: CircularProgressIndicator(color: Colors.white)),
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: IconButton(
-                      tooltip: '播放器信息',
-                      icon: const Icon(Icons.info_outline, color: Colors.white),
-                      onPressed: () => showDialog<void>(
-                        context: context,
-                        builder: (context) => AlertDialog(
-                          title: const Text('播放器信息'),
-                          content: Text('当前播放器：$_activeEngine\n回退状态：${_didEngineFallback ? '已从 ArtPlayer 回退到 MediaKit' : '未发生回退'}${_artPlayerFailureReason == null ? '' : '\n回退原因：$_artPlayerFailureReason'}\n画中画：ArtPlayer 模式暂不支持系统画中画'),
-                          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    bottom: 12,
-                    child: SafeArea(
-                      top: false,
-                      child: Row(
-                        children: [
-                          IconButton(
-                            tooltip: _newTvController!.isPlaying ? '暂停' : '播放',
-                            onPressed: () {
-                              if (_newTvController!.isPlaying) {
-                                _userPausedPlayback = true;
-                                _artPlayerStartupTimer?.cancel();
-                                _artPlayerErrorTimer?.cancel();
-                                unawaited(_newTvController!.pause());
-                              } else {
-                                _userPausedPlayback = false;
-                                unawaited(_newTvController!.play());
-                              }
-                            },
-                            icon: Icon(_newTvController!.isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white),
-                          ),
-                          IconButton(
-                            tooltip: '后退 10 秒',
-                            onPressed: () => unawaited(_newTvController!.seek(
-                              _newTvController!.position - const Duration(seconds: 10),
-                            )),
-                            icon: const Icon(Icons.replay_10, color: Colors.white),
-                          ),
-                          Expanded(
-                            child: ListenableBuilder(
-                              listenable: _newTvController!,
-                              builder: (context, _) {
-                                final duration = _newTvController!.duration;
-                                final position = _newTvController!.position;
-                                final max = duration.inMilliseconds > 0 ? duration.inMilliseconds.toDouble() : 1.0;
-                                return Slider(
-                                  value: position.inMilliseconds.clamp(0, max.toInt()).toDouble(),
-                                  max: max,
-                                  onChanged: duration > Duration.zero
-                                      ? (value) => unawaited(_newTvController!.seek(Duration(milliseconds: value.round())))
-                                      : null,
-                                );
-                              },
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '快进 10 秒',
-                            onPressed: () => unawaited(_newTvController!.seek(
-                              _newTvController!.position + const Duration(seconds: 10),
-                            )),
-                            icon: const Icon(Icons.forward_10, color: Colors.white),
-                          ),
-                          if (widget.onPreviousEpisode != null)
-                            IconButton(onPressed: widget.onPreviousEpisode, icon: const Icon(Icons.skip_previous, color: Colors.white)),
-                          if (widget.onNextEpisode != null)
-                            IconButton(onPressed: widget.onNextEpisode, icon: const Icon(Icons.skip_next, color: Colors.white)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            : const Center(child: CircularProgressIndicator(color: Colors.white)),
-      );
-    }
     return Container(
       color: Colors.black,
       child: _isInitialized && _videoController != null
@@ -1408,9 +1082,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onSetSpeed: _setPlaybackSpeed,
                         videoFit: _videoFit,
                         onVideoFitChanged: _setVideoFit,
-                        playerEngineLabel: _activeEngine,
-                        playerFallbackStatus: _didEngineFallback ? '已从 ArtPlayer 自动回退到 MediaKit' : '未发生回退',
-                        playerFailureReason: _artPlayerFailureReason,
                       )
                     : MobilePlayerControls(
                         player: _player!,
@@ -1436,9 +1107,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                         onVideoFitChanged: _setVideoFit,
                         onEnterPipMode: _enterPipMode,
                         isPipMode: _isPipMode,
-                        playerEngineLabel: _activeEngine,
-                        playerFallbackStatus: _didEngineFallback ? '已从 ArtPlayer 自动回退到 MediaKit' : '未发生回退',
-                        playerFailureReason: _artPlayerFailureReason,
                         onDownload: () => _downloadCurrentVideo(
                           _player?.state.duration ?? Duration.zero,
                         ),
