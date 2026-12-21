@@ -22,11 +22,13 @@ class M3U8Service {
   Future<Map<String, dynamic>> getStreamInfo(String streamUrl) async {
     try {
       // 获取片段列表
-      final segments = await _getSegmentUrls(streamUrl);
+      final response = await _dio.get<String>(streamUrl);
+      final content = response.data ?? '';
+      final segments = _parseSegmentsFromContent(content, response.realUri.toString());
       
       if (segments.isEmpty) {
         return {
-          'resolution': '未知',
+          'resolution': {'width': 0, 'height': 0},
           'downloadSpeed': 0.0,
           'latency': 0,
           'success': false,
@@ -36,7 +38,7 @@ class M3U8Service {
       
       // 并发执行三个任务
       final futures = await Future.wait([
-        _getResolutionFromM3U8(streamUrl),
+        Future.value(_getResolutionFromContent(content)),
         _measureLatency(segments.first),
         _measureDownloadSpeed(segments),
       ]);
@@ -49,7 +51,7 @@ class M3U8Service {
         'resolution': resolutionData,
         'downloadSpeed': downloadSpeedKBps,
         'latency': latency,
-        'success': true,
+        'success': downloadSpeedKBps > 0,
         'error': '',
       };
       
@@ -65,17 +67,6 @@ class M3U8Service {
   }
 
 
-
-  /// 获取M3U8流的片段URL列表
-  Future<List<String>> _getSegmentUrls(String m3u8Url) async {
-    try {
-      final response = await _dio.get(m3u8Url);
-      final content = response.data as String;
-      return _parseSegmentsFromContent(content, m3u8Url);
-    } catch (e) {
-      return [];
-    }
-  }
 
   /// 从M3U8内容中解析片段URL
   List<String> _parseSegmentsFromContent(String content, String baseUrl) {
@@ -102,15 +93,7 @@ class M3U8Service {
       return url;
     }
     
-    final baseUri = Uri.parse(baseUrl);
-    if (url.startsWith('/')) {
-      // 绝对路径
-      return '${baseUri.scheme}://${baseUri.host}${baseUri.hasPort ? ':${baseUri.port}' : ''}$url';
-    } else {
-      // 相对路径
-      final basePath = baseUri.path.substring(0, baseUri.path.lastIndexOf('/') + 1);
-      return '${baseUri.scheme}://${baseUri.host}${baseUri.hasPort ? ':${baseUri.port}' : ''}$basePath$url';
-    }
+    return Uri.parse(baseUrl).resolve(url).toString();
   }
 
   /// 测量网络延迟（RTT - Round Trip Time）
@@ -138,10 +121,8 @@ class M3U8Service {
   }
 
   /// 从 M3U8 文件获取分辨率
-  Future<Map<String, int>> _getResolutionFromM3U8(String m3u8Url) async {
+  Map<String, int> _getResolutionFromContent(String content) {
     try {
-      final response = await _dio.get(m3u8Url);
-      final content = response.data as String;
       final lines = content.split('\n').map((line) => line.trim()).toList();
       
       for (final line in lines) {
@@ -245,13 +226,13 @@ class M3U8Service {
     }
     
     // 并发获取所有源的流信息
-    final futures = testUrls.entries.map((entry) async {
+    final futures = testUrls.entries.take(4).map((entry) async {
       final sourceId = entry.key;
       final episodeUrl = entry.value;
       
       try {
         final streamInfo = await getStreamInfo(episodeUrl).timeout(
-          const Duration(seconds: 5),
+          const Duration(seconds: 3),
           onTimeout: () {
             return {
               'resolution': {'width': 0, 'height': 0},
@@ -372,15 +353,15 @@ class M3U8Service {
 
     // 分辨率评分 (40% 权重)
     final qualityScore = _getQualityScore(quality);
-    score += qualityScore * 0.4;
+    score += qualityScore * 0.2;
 
     // 下载速度评分 (40% 权重) - 基于最大速度线性映射
     final speedScore = _getSpeedScore(speedKBps, maxSpeed);
-    score += speedScore * 0.4;
+    score += speedScore * 0.55;
 
     // 网络延迟评分 (20% 权重) - 基于延迟范围线性映射
     final pingScore = _getPingScore(latencyMs, minPing, maxPing);
-    score += pingScore * 0.2;
+    score += pingScore * 0.25;
 
     return (score * 100).round() / 100.0; // 保留两位小数
   }
@@ -410,7 +391,7 @@ class M3U8Service {
 
   /// 获取下载速度评分
   double _getSpeedScore(double speedKBps, double maxSpeed) {
-    if (speedKBps <= 0) return 30; // 无效速度给默认分
+    if (speedKBps <= 0) return 0;
     
     // 基于最大速度线性映射，最高100分
     final speedRatio = speedKBps / maxSpeed;
