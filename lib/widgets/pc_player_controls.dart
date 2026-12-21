@@ -72,9 +72,6 @@ class PCPlayerControls extends StatefulWidget {
   final Future<void> Function(double speed) onSetSpeed;
   final BoxFit videoFit;
   final ValueChanged<BoxFit> onVideoFitChanged;
-  final String playerEngineLabel;
-  final String playerFallbackStatus;
-  final String? playerFailureReason;
 
   const PCPlayerControls({
     super.key,
@@ -100,9 +97,6 @@ class PCPlayerControls extends StatefulWidget {
     required this.onSetSpeed,
     required this.videoFit,
     required this.onVideoFitChanged,
-    this.playerEngineLabel = 'MediaKit',
-    this.playerFallbackStatus = '未发生回退',
-    this.playerFailureReason,
   });
 
   @override
