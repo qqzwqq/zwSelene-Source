@@ -273,7 +273,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
       final matchedDetail = detailResults.where((source) =>
           source.source == currentSource && source.id == currentID &&
-          source.episodes.isNotEmpty);
+          source.episodes.any((episode) => episode.trim().isNotEmpty));
       if (matchedDetail.isNotEmpty) {
         allSources = [matchedDetail.first];
         loadAdditionalSourcesInBackground = true;
@@ -296,7 +296,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (currentSource.isNotEmpty && currentID.isNotEmpty && !needPrefer) {
       final target = allSources.where(
           (source) => source.source == currentSource && source.id == currentID);
-      currentDetail = target.isNotEmpty ? target.first : null;
+      currentDetail = target.isNotEmpty ? target.first : allSources.first;
     }
     if (currentDetail == null) {
       showError('未找到匹配结果');
@@ -346,14 +346,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
     }
 
-    // 延时 1 秒后隐藏加载界面
-    Future.delayed(const Duration(seconds: 1), () {
-      if (_isActiveLoad(loadGeneration)) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    });
+    // 不人为延迟首播界面，保留视频加载蒙版直到播放器就绪。
+    if (_isActiveLoad(loadGeneration)) {
+      setState(() => _isLoading = false);
+    }
 
     // 先发起播放，不等待其它片源搜索完成。
     if (!_isActiveLoad(loadGeneration)) return;
@@ -3322,7 +3318,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       }
 
-      return titleMatch && yearMatch && typeMatch;
+      return titleMatch && yearMatch && typeMatch &&
+          result.episodes.any((episode) => episode.trim().isNotEmpty);
     }).toList();
   }
 
