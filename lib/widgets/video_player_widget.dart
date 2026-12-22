@@ -251,7 +251,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _isLoadingVideo = false;
       });
       // 不只依赖 duration 流：部分视频源不返回总时长，duration 事件可能一直不来。
-      widget.onReady?.call();
+      if (!widget.live) widget.onReady?.call();
       _scheduleAutoPlayRecovery(generation);
       _scheduleStartupWatchdog(generation);
     } catch (error) {
@@ -288,6 +288,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
             position > _startupPositionBaseline +
                 const Duration(milliseconds: 700)) {
           _hasPlaybackStarted = true;
+          if (widget.live) widget.onReady?.call();
           _startupWatchdogTimer?.cancel();
           debugPrint('VideoPlayerWidget: 首次播放时间轴已推进，启动检测切换为播放中检测');
         }
@@ -372,7 +373,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
             _isLoadingVideo = false;
           });
         }
-        widget.onReady?.call();
+        if (!widget.live) widget.onReady?.call();
       }
     });
 
@@ -469,7 +470,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         });
         // 成功打开新媒体后主动通知页面层，避免仅依赖 duration 流变化
         // 来关闭切换蒙版（连续切换到相同时长的视频时可能没有预期的变化事件）。
-        widget.onReady?.call();
+        if (!widget.live) widget.onReady?.call();
         _scheduleAutoPlayRecovery(generation);
         _scheduleStartupWatchdog(generation);
       }
@@ -583,6 +584,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
         _startupPositionBaseline + const Duration(milliseconds: 700);
     if (state.position >= requiredPosition) {
       _hasPlaybackStarted = true;
+          if (widget.live) widget.onReady?.call();
       _startupWatchdogTimer?.cancel();
       return;
     }
@@ -606,7 +608,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
   /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
   void _scheduleProgressStallWatchdog(int generation) {
-    if (widget.live || _userPausedPlayback || !_hasPlaybackStarted) return;
+    if (_userPausedPlayback || !_hasPlaybackStarted) return;
     _progressWatchdogTimer?.cancel();
     _progressWatchdogTimer = Timer(const Duration(seconds: 60), () {
       if (!mounted ||
