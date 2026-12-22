@@ -599,6 +599,8 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
   /// 构建播放器组件
   Widget _buildPlayerWidget() {
     final videoUrl = _currentChannel.url;
+    final channels = _getFilteredChannels();
+    final index = channels.indexWhere((c) => c.id == _currentChannel.id);
     return VideoPlayerWidget(
       surface: DeviceUtils.isPC()
           ? VideoPlayerSurface.desktop
@@ -625,6 +627,10 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
         // 退出全屏后，重新滚动到当前节目
         _scrollToCurrentProgram();
       },
+      currentEpisodeIndex: index < 0 ? 0 : index,
+      isLastEpisode: index < 0 || index >= channels.length - 1,
+      onPreviousEpisode: index > 0 ? () => _switchChannel(channels[index - 1]) : null,
+      onNextEpisode: index >= 0 && index < channels.length - 1 ? () => _switchChannel(channels[index + 1]) : null,
       onReady: _onVideoPlayerReady,
       live: true,
     );
