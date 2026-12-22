@@ -659,12 +659,6 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
       },
       live: true,
     )),
-    if (urls.length > 1) Positioned(top: 48, right: 12, child: PopupMenuButton<int>(
-      tooltip: '选择直播线路',
-      onSelected: _selectLine,
-      itemBuilder: (_) => List.generate(urls.length, (i) => PopupMenuItem(value: i, child: Text('线路 ${i + 1}${i == _lineIndex ? "（当前）" : ""}'))),
-      child: Material(color: Colors.black54, borderRadius: BorderRadius.circular(8), child: Padding(padding: const EdgeInsets.all(8), child: Text('线路 ${_lineIndex + 1}/${urls.length}', style: const TextStyle(color: Colors.white)))),
-    )),
     ]);
   }
 
@@ -888,6 +882,20 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
               ],
             ),
           ),
+          if (_currentChannel.urls.length > 1)
+            PopupMenuButton<int>(
+              tooltip: '选择直播线路',
+              icon: const Icon(Icons.alt_route),
+              onSelected: _selectLine,
+              itemBuilder: (_) => List.generate(
+                _currentChannel.urls.length,
+                (i) => CheckedPopupMenuItem<int>(
+                  value: i,
+                  checked: i == _lineIndex,
+                  child: Text('线路 ${i + 1}'),
+                ),
+              ),
+            ),
         ],
       ),
     );
