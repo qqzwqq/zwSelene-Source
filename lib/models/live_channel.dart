@@ -6,6 +6,8 @@ class LiveChannel {
   final String logo; // 频道图标
   final String group; // 分组名称
   final String url; // 视频源地址
+  final List<String> alternateUrls;
+  List<String> get urls => [url, ...alternateUrls];
   bool isFavorite; // 是否收藏
 
   LiveChannel({
@@ -15,6 +17,7 @@ class LiveChannel {
     required this.logo,
     required this.group,
     required this.url,
+    this.alternateUrls = const [],
     this.isFavorite = false,
   });
 
@@ -26,6 +29,7 @@ class LiveChannel {
       logo: json['logo'] as String? ?? '',
       group: json['group'] as String? ?? '',
       url: json['url'] as String? ?? '',
+      alternateUrls: (json['alternateUrls'] as List?)?.whereType<String>().toList() ?? const [],
       isFavorite: json['isFavorite'] as bool? ?? false,
     );
   }
@@ -38,6 +42,7 @@ class LiveChannel {
       'logo': logo,
       'group': group,
       'url': url,
+      'alternateUrls': alternateUrls,
       'isFavorite': isFavorite,
     };
   }
@@ -49,6 +54,7 @@ class LiveChannel {
     String? logo,
     String? group,
     String? url,
+    List<String>? alternateUrls,
     bool? isFavorite,
   }) {
     return LiveChannel(
@@ -58,6 +64,7 @@ class LiveChannel {
       logo: logo ?? this.logo,
       group: group ?? this.group,
       url: url ?? this.url,
+      alternateUrls: alternateUrls ?? this.alternateUrls,
       isFavorite: isFavorite ?? this.isFavorite,
     );
   }
