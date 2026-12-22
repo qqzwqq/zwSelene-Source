@@ -250,7 +250,18 @@ class LiveService {
       }
     }
 
-    return M3uContent(tvgUrl: tvgUrl, channels: channels);
+    final merged = <String, LiveChannel>{};
+    for (final channel in channels) {
+      final name = channel.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+      final key = name.isEmpty ? channel.id : name;
+      final previous = merged[key];
+      if (previous == null) {
+        merged[key] = channel;
+      } else if (!previous.urls.contains(channel.url)) {
+        merged[key] = previous.copyWith(alternateUrls: [...previous.alternateUrls, channel.url]);
+      }
+    }
+    return M3uContent(tvgUrl: tvgUrl, channels: merged.values.toList());
   }
 
   /// 获取 EPG 节目单（乐观缓存：过期时先返回旧数据，后台异步刷新）
