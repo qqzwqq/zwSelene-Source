@@ -89,18 +89,18 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val actions = arrayListOf(
             createAction(
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isPlaying) "Pause" else "Play",
-                ACTION_PAUSE.takeIf { isPlaying } ?: ACTION_PLAY,
-                100,
-                true
-            ),
-            createAction(
                 android.R.drawable.ic_media_previous,
                 "Previous episode",
                 ACTION_PREVIOUS,
                 101,
                 hasPrevious
+            ),
+            createAction(
+                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (isPlaying) "Pause" else "Play",
+                ACTION_PAUSE.takeIf { isPlaying } ?: ACTION_PLAY,
+                100,
+                true
             ),
             createAction(
                 android.R.drawable.ic_media_next,
