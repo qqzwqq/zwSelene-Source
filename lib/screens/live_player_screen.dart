@@ -157,9 +157,14 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
     }
   }
 
+  int _lineIndex = 0;
+  int _playAttempt = 0;
+
   void _switchChannel(LiveChannel channel) {
     setState(() {
       _currentChannel = channel;
+      _lineIndex = 0;
+      _playAttempt++;
       _isLoading = true;
       _loadingMessage = '切换频道...';
     });
@@ -596,16 +601,27 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
     }
   }
 
+  void _selectLine(int index) {
+    setState(() {
+      _lineIndex = index;
+      _playAttempt++;
+      _isLoading = true;
+      _loadingMessage = '正在加载线路 ${index + 1}...';
+    });
+  }
+
   /// 构建播放器组件
   Widget _buildPlayerWidget() {
-    final videoUrl = _currentChannel.url;
+    final urls = _currentChannel.urls;
+    final attempt = _playAttempt;
+    final videoUrl = urls[_lineIndex < urls.length ? _lineIndex : 0];
     final channels = _getFilteredChannels();
     final index = channels.indexWhere((c) => c.id == _currentChannel.id);
-    return VideoPlayerWidget(
+    return Stack(children: [Positioned.fill(child: VideoPlayerWidget(
       surface: DeviceUtils.isPC()
           ? VideoPlayerSurface.desktop
           : VideoPlayerSurface.mobile,
-      key: ValueKey(_currentChannel.id),
+      key: ValueKey('${_currentChannel.id}-$attempt'),
       url: videoUrl,
       headers: <String, String>{
         'User-Agent': _currentSource.ua.isNotEmpty
@@ -631,9 +647,25 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
       isLastEpisode: index < 0 || index >= channels.length - 1,
       onPreviousEpisode: index > 0 ? () => _switchChannel(channels[index - 1]) : null,
       onNextEpisode: index >= 0 && index < channels.length - 1 ? () => _switchChannel(channels[index + 1]) : null,
-      onReady: _onVideoPlayerReady,
+      onReady: () { if (mounted && attempt == _playAttempt) _onVideoPlayerReady(); },
+      onPlaybackFailure: (_) {
+        if (!mounted || attempt != _playAttempt) return;
+        if (_lineIndex + 1 < urls.length) {
+          _selectLine(_lineIndex + 1);
+        } else {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('当前频道所有线路均无法播放')));
+        }
+      },
       live: true,
-    );
+    )),
+    if (urls.length > 1) Positioned(top: 48, right: 12, child: PopupMenuButton<int>(
+      tooltip: '选择直播线路',
+      onSelected: _selectLine,
+      itemBuilder: (_) => List.generate(urls.length, (i) => PopupMenuItem(value: i, child: Text('线路 ${i + 1}${i == _lineIndex ? "（当前）" : ""}'))),
+      child: Material(color: Colors.black54, borderRadius: BorderRadius.circular(8), child: Padding(padding: const EdgeInsets.all(8), child: Text('线路 ${_lineIndex + 1}/${urls.length}', style: const TextStyle(color: Colors.white)))),
+    )),
+    ]);
   }
 
   /// 构建手机模式布局
