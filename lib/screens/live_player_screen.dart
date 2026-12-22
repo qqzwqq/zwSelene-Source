@@ -621,7 +621,7 @@ class _LivePlayerScreenState extends State<LivePlayerScreen>
       surface: DeviceUtils.isPC()
           ? VideoPlayerSurface.desktop
           : VideoPlayerSurface.mobile,
-      key: ValueKey('${_currentChannel.id}-$attempt'),
+      key: const ValueKey('live-player'),
       url: videoUrl,
       headers: <String, String>{
         'User-Agent': _currentSource.ua.isNotEmpty
