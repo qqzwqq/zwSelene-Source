@@ -53,11 +53,12 @@ class DownloadSourceFailover {
       } finally {
         await iterator.cancel();
       }
-      final path = uri.path.toLowerCase();
       final sample = utf8.decode(bytes, allowMalformed: true);
-      if (path.endsWith('.m3u8')) return sample.contains('#EXTM3U');
-      if (path.endsWith('.mpd')) {
-        return sample.contains('<MPD') || sample.contains(':MPD');
+      final trimmed = sample.trimLeft().toLowerCase();
+      if (sample.contains('#EXTM3U')) return true;
+      if (sample.contains('<MPD') || sample.contains(':MPD')) return true;
+      if (trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
+        return false;
       }
       return bytes.isNotEmpty || response.statusCode == 204;
     } catch (_) {
@@ -109,7 +110,7 @@ class DownloadSourceFailover {
         ..['url'] = url
         ..['headers'] = headersFor(url)
         ..['metaData'] = jsonEncode(nextMetadata)
-        ..['retriesRemaining'] = null;
+        ..remove('retriesRemaining');
 
       try {
         final nextTask = Task.createFromJson(taskJson);
