@@ -14,6 +14,8 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
   final _nameController = TextEditingController();
   bool _starting = false;
   bool _restoring = true;
+  bool _selectionMode = false;
+  final Set<String> _selectedTaskIds = <String>{};
   String? _restoreError;
 
   Transfers get _transfers => FileDownloader().transfers;
@@ -181,6 +183,73 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
     }
   }
 
+  bool _isFinalStatus(TaskStatus status) =>
+      status == TaskStatus.complete ||
+      status == TaskStatus.failed ||
+      status == TaskStatus.canceled ||
+      status == TaskStatus.notFound;
+
+  void _toggleTaskSelection(String taskId, bool selected) {
+    setState(() {
+      if (selected) {
+        _selectedTaskIds.add(taskId);
+      } else {
+        _selectedTaskIds.remove(taskId);
+      }
+    });
+  }
+
+  void _selectAllCompleted(List<Transfer> transfers) {
+    setState(() {
+      _selectedTaskIds
+        ..clear()
+        ..addAll(transfers
+            .where((transfer) =>
+                transfer.statusNotifier.value == TaskStatus.complete)
+            .map((transfer) => transfer.taskId));
+    });
+  }
+
+  Future<void> _removeTransfers(List<Transfer> transfers) async {
+    final removable = transfers
+        .where((transfer) => _isFinalStatus(transfer.statusNotifier.value))
+        .toList();
+    if (removable.isEmpty) return;
+
+    final ids = removable.map((transfer) => transfer.taskId).toList();
+    try {
+      // transfers.remove() only removes the in-memory handle. Delete the
+      // persisted TaskRecords as well, otherwise rehydrateFromDatabase()
+      // restores the supposedly removed rows when this screen is reopened.
+      await FileDownloader().database.deleteRecordsWithIds(ids);
+      for (final transfer in removable) {
+        _transfers.remove(transfer.taskId);
+      }
+      if (mounted) {
+        setState(() => _selectedTaskIds.removeAll(ids));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已从后台列表移除 ' + ids.length.toString() + ' 个任务')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('移除任务记录失败：$error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _removeSelectedTransfers(List<Transfer> transfers) async {
+    final selected = transfers
+        .where((transfer) => _selectedTaskIds.contains(transfer.taskId))
+        .toList();
+    await _removeTransfers(selected);
+    if (mounted && _selectedTaskIds.isEmpty) {
+      setState(() => _selectionMode = false);
+    }
+  }
+
   Widget _buildTransferCard(Transfer transfer) {
     final task = transfer.task;
     final title = task.displayName.isNotEmpty ? task.displayName : task.filename;
@@ -206,6 +275,14 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                   children: [
                     Row(
                       children: [
+                        if (_selectionMode && _isFinalStatus(status))
+                          Checkbox(
+                            value: _selectedTaskIds.contains(transfer.taskId),
+                            onChanged: (selected) => _toggleTaskSelection(
+                              transfer.taskId,
+                              selected ?? false,
+                            ),
+                          ),
                         Icon(
                           status == TaskStatus.complete
                               ? Icons.check_circle_outline
@@ -234,7 +311,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                               if (value == 'resume') await transfer.resume();
                               if (value == 'cancel') await transfer.cancel();
                               if (value == 'remove') {
-                                _transfers.remove(transfer.taskId);
+                                await _removeTransfers([transfer]);
                               }
                             } catch (error) {
                               if (mounted) {
@@ -262,10 +339,11 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                                 value: 'cancel',
                                 child: Text('取消任务'),
                               ),
-                            const PopupMenuItem(
-                              value: 'remove',
-                              child: Text('从列表移除'),
-                            ),
+                            if (isFinal)
+                              const PopupMenuItem(
+                                value: 'remove',
+                                child: Text('从列表移除'),
+                              ),
                           ],
                         ),
                       ],
@@ -309,8 +387,37 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('后台下载'),
+        title: Text(_selectionMode
+            ? '已选择 ' + _selectedTaskIds.length.toString() + ' 项'
+            : '后台下载'),
         actions: [
+          if (_selectionMode) ...[
+            IconButton(
+              tooltip: '全选已完成',
+              onPressed: () => _selectAllCompleted(_transfers.all()),
+              icon: const Icon(Icons.select_all),
+            ),
+            IconButton(
+              tooltip: '移除所选',
+              onPressed: _selectedTaskIds.isEmpty
+                  ? null
+                  : () => _removeSelectedTransfers(_transfers.all()),
+              icon: const Icon(Icons.delete_sweep_outlined),
+            ),
+            IconButton(
+              tooltip: '退出多选',
+              onPressed: () => setState(() {
+                _selectionMode = false;
+                _selectedTaskIds.clear();
+              }),
+              icon: const Icon(Icons.close),
+            ),
+          ] else
+            IconButton(
+              tooltip: '多选清理',
+              onPressed: () => setState(() => _selectionMode = true),
+              icon: const Icon(Icons.checklist),
+            ),
           IconButton(
             tooltip: '刷新任务',
             onPressed: _restoreTransfers,
@@ -370,11 +477,35 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                           ),
                         );
                       }
-                      return ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-                        itemCount: transfersList.length,
-                        itemBuilder: (context, index) =>
-                            _buildTransferCard(transfersList[index]),
+                      return Column(
+                        children: [
+                          if (_selectionMode)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '仅可选择已结束的任务；全选已完成不会影响正在下载的任务。',
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _selectAllCompleted(transfersList),
+                                    child: const Text('全选已完成'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          Expanded(
+                            child: ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+                              itemCount: transfersList.length,
+                              itemBuilder: (context, index) =>
+                                  _buildTransferCard(transfersList[index]),
+                            ),
+                          ),
+                        ],
                       );
                     },
                   ),
