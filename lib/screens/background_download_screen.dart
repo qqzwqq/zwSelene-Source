@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:background_downloader/background_downloader.dart';
 
+import '../services/download_task_registry.dart';
+
 class BackgroundDownloadScreen extends StatefulWidget {
   const BackgroundDownloadScreen({super.key});
 
@@ -21,13 +23,16 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
   }
 
   String _safeFilename(String value) {
-    final cleaned = value.trim().replaceAll(RegExp(r'[\\\\/:*?"<>|]'), '_');
-    return cleaned.isEmpty ? 'download_${DateTime.now().millisecondsSinceEpoch}.mp4' : cleaned;
+    final cleaned = value.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    return cleaned.isEmpty
+        ? 'download_${DateTime.now().millisecondsSinceEpoch}.mp4'
+        : cleaned;
   }
 
   Future<void> _addTask() async {
     final uri = Uri.tryParse(_urlController.text.trim());
-    if (uri == null || !uri.hasAuthority ||
+    if (uri == null ||
+        !uri.hasAuthority ||
         (uri.scheme != 'http' && uri.scheme != 'https')) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('请输入有效的 HTTP 或 HTTPS 下载地址')),
@@ -44,9 +49,10 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
 
     setState(() => _starting = true);
     try {
-      final suggested = uri.pathSegments.isNotEmpty && uri.pathSegments.last.isNotEmpty
-          ? uri.pathSegments.last
-          : 'video_${DateTime.now().millisecondsSinceEpoch}.mp4';
+      final suggested =
+          uri.pathSegments.isNotEmpty && uri.pathSegments.last.isNotEmpty
+              ? uri.pathSegments.last
+              : 'video_${DateTime.now().millisecondsSinceEpoch}.mp4';
       final filename = _safeFilename(
         _nameController.text.trim().isEmpty ? suggested : _nameController.text,
       );
@@ -145,43 +151,90 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
         icon: const Icon(Icons.add),
         label: const Text('添加下载'),
       ),
-      body: ValueListenableBuilder<List<Transfer>>(
-        valueListenable: transfers.notifier,
-        builder: (context, items, _) {
-          if (items.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.cloud_download_outlined,
-                        size: 56, color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(height: 12),
-                    const Text('暂无后台下载任务'),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '添加 HTTP/HTTPS 视频直链后，即可在离开播放页面时继续下载。',
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+      body: ValueListenableBuilder<List<DownloadTaskInfo>>(
+        valueListenable: DownloadTaskRegistry.tasks,
+        builder: (context, playerTasks, _) =>
+            ValueListenableBuilder<List<Transfer>>(
+          valueListenable: transfers.notifier,
+          builder: (context, transfersList, _) {
+            if (playerTasks.isEmpty && transfersList.isEmpty) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.cloud_download_outlined,
+                          size: 56,
+                          color: Theme.of(context).colorScheme.primary),
+                      const SizedBox(height: 12),
+                      const Text('暂无后台下载任务'),
+                      const SizedBox(height: 6),
+                      const Text(
+                        '播放器发起的下载和手动添加的直链下载都会显示在这里。',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              );
+            }
+
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+              children: [
+                if (playerTasks.isNotEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(4, 4, 4, 8),
+                    child: Text(
+                      '播放器下载任务',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  ...playerTasks.map((task) => Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.movie_outlined),
+                          title: Text(
+                            '${task.title} · ${task.episode}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 6),
+                              Text(task.status),
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(
+                                value: task.progress > 0
+                                    ? task.progress.clamp(0.0, 1.0)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ),
+                      )),
+                ],
+                if (transfersList.isNotEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(4, 12, 4, 8),
+                    child: Text(
+                      '后台直链下载任务',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  ...transfersList.map((transfer) => Card(
+                        child: TransferListTile(
+                          transfer: transfer,
+                          showSpeed: true,
+                          showPercentage: true,
+                        ),
+                      )),
+                ],
+              ],
             );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-            itemCount: items.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
-            itemBuilder: (context, index) => Card(
-              child: TransferListTile(
-                transfer: items[index],
-                showSpeed: true,
-                showPercentage: true,
-              ),
-            ),
-          );
-        },
+          },
+        ),
       ),
     );
   }
