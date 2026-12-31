@@ -36,6 +36,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   String? _conversionMessage;
   final Set<String> _attemptedTaskIds = <String>{};
   final Map<String, String> _conversionErrors = <String, String>{};
+  final Map<String, bool> _playabilityCache = <String, bool>{};
   Timer? _refreshTimer;
 
   static const Set<String> _sourceExtensions = {
@@ -88,7 +89,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         }
       }
 
-      final entries = await _collectVisibleMp4Files(activeFilenames);
+      final entries = await _collectVisibleVideoFiles(activeFilenames);
       if (mounted) setState(() {
         _files = entries.map(_DownloadEntry.new).toList();
         _loading = false;
@@ -118,47 +119,112 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       }
     }
 
-    final entries = await _collectVisibleMp4Files(activeFilenames);
+    final entries = await _collectVisibleVideoFiles(activeFilenames);
     if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
   }
 
   // The download manager is a video library, not a raw download-folder
-  // browser. HLS/DASH playlists, transport-stream fragments, temporary files,
-  // HTML error pages saved with an .mp4 suffix, and duplicate task copies must
-  // never be presented as playable videos.
-  Future<bool> _hasMp4Container(File file) async {
+  // browser. Keep real playable video files in their original formats while
+  // excluding playlists, HLS/DASH fragments, temporary files and junk data.
+  static const Set<String> _visibleVideoExtensions = {
+    'mp4', 'mkv', 'webm', 'mov', 'avi', 'flv',
+    'mpg', 'mpeg', 'm4v', 'wmv', '3gp',
+  };
+
+  Future<bool> _hasVideoContainer(File file, String extension) async {
     try {
-      if (await file.length() < 12) return false;
+      final length = await file.length();
+      if (length < 16) return false;
       final handle = await file.open();
+      late List<int> header;
       try {
-        await handle.setPosition(4);
-        final marker = await handle.read(4);
-        if (marker.length != 4) return false;
-        final value = String.fromCharCodes(marker);
-        return value == 'ftyp' || value == 'styp';
+        header = await handle.read(16);
       } finally {
         await handle.close();
+      }
+      if (header.length < 12) return false;
+
+      String ascii(List<int> bytes) => String.fromCharCodes(bytes);
+      switch (extension) {
+        case 'mp4':
+        case 'm4v':
+        case 'mov':
+          return ascii(header.sublist(4, 8)) == 'ftyp' ||
+              ascii(header.sublist(4, 8)) == 'styp' ||
+              ascii(header.sublist(4, 8)) == 'moov';
+        case 'mkv':
+        case 'webm':
+          return header[0] == 0x1A && header[1] == 0x45 &&
+              header[2] == 0xDF && header[3] == 0xA3;
+        case 'avi':
+          return ascii(header.sublist(0, 4)) == 'RIFF' &&
+              ascii(header.sublist(8, 12)) == 'AVI ';
+        case 'flv':
+          return ascii(header.sublist(0, 3)) == 'FLV';
+        case 'wmv':
+          const asf = <int>[
+            0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
+            0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+          ];
+          return header.length >= 16 &&
+              List<int>.generate(16, (i) => header[i]).join(',') == asf.join(',');
+        case 'mpg':
+        case 'mpeg':
+          return header[0] == 0x00 && header[1] == 0x00 &&
+              header[2] == 0x01 &&
+              (header[3] == 0xBA || header[3] == 0xB3);
+        case '3gp':
+          return ascii(header.sublist(4, 8)) == 'ftyp';
+        default:
+          return false;
       }
     } catch (_) {
       return false;
     }
   }
 
-  Future<List<File>> _collectVisibleMp4Files(Set<String> activeFilenames) async {
+  Future<bool> _isPlayableVideo(File file, String extension) async {
+    final stat = await file.stat();
+    final cacheKey = '${file.path}|\${stat.size}|\${stat.modified.millisecondsSinceEpoch}';
+    final cached = _playabilityCache[cacheKey];
+    if (cached != null) return cached;
+
+    final hasContainer = await _hasVideoContainer(file, extension);
+    if (!hasContainer) {
+      _playabilityCache[cacheKey] = false;
+      return false;
+    }
+
+    // Verify the actual decoder can open the file and advance playback.
+    final playable = await _canPlay(file);
+    _playabilityCache[cacheKey] = playable;
+    if (_playabilityCache.length > 300) _playabilityCache.clear();
+    return playable;
+  }
+
+  Future<List<File>> _collectVisibleVideoFiles(Set<String> activeFilenames) async {
     final directory = await _downloadDirectory();
     final uniqueFiles = <String, File>{};
     if (await directory.exists()) {
       await for (final entity in directory.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
         final name = entity.uri.pathSegments.last;
-        if (!name.toLowerCase().endsWith('.mp4') ||
-            name.toLowerCase().endsWith('.converting.mp4') ||
-            name.toLowerCase().endsWith('.part') ||
-            activeFilenames.contains(name.toLowerCase())) {
+        final lowerName = name.toLowerCase();
+        final extension = lowerName.contains('.')
+            ? lowerName.split('.').last
+            : '';
+        if (!_visibleVideoExtensions.contains(extension) ||
+            lowerName.endsWith('.part') ||
+            lowerName.endsWith('.converting.mp4') ||
+            lowerName.startsWith('.') ||
+            activeFilenames.contains(lowerName)) {
           continue;
         }
-        if (!await _hasMp4Container(entity)) continue;
-        final key = name.toLowerCase();
+        if (!await _isPlayableVideo(entity, extension)) continue;
+
+        // Same-named copies in nested task folders are represented only once;
+        // prefer the newest complete file.
+        final key = lowerName;
         final previous = uniqueFiles[key];
         if (previous == null) {
           uniqueFiles[key] = entity;
@@ -216,7 +282,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       await player.setVolume(0);
       await player.open(Media(file.path), play: true)
           .timeout(const Duration(seconds: 15));
-      return await result.future.timeout(const Duration(seconds: 15),
+      return await result.future.timeout(const Duration(seconds: 6),
           onTimeout: () => false);
     } catch (_) {
       return false;
