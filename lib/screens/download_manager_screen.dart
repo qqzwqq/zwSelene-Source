@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:media_kit/media_kit.dart';
 
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
@@ -98,7 +99,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       final entries = <File>[];
       if (await directory.exists()) {
         await for (final entity in directory.list(recursive: true, followLinks: false)) {
-          if (entity is! File || entity.path.endsWith('.part')) continue;
+          if (entity is! File || entity.path.endsWith('.part') || entity.path.endsWith('.converting.mp4')) continue;
           final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
           final isLegacyMp4 = extension == 'mp4';
           final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
@@ -177,19 +178,41 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           source = await transfer.file;
           if (!await source.exists() || await source.length() == 0) continue;
           final extension = source.uri.pathSegments.last.split('.').last.toLowerCase();
-          if (extension == 'mp4') {
-            _attemptedTaskIds.add(taskId);
-            continue;
-          }
           if (!_sourceExtensions.contains(extension)) continue;
           _attemptedTaskIds.add(taskId);
-          await _convertFile(source);
+          if (!await _canPlay(source)) await _convertFile(source);
         } catch (error) {
           if (source != null) _conversionErrors[source.path] = error.toString();
         }
       }
     } finally {
       _processing = false;
+    }
+  }
+
+  Future<bool> _canPlay(File file) async {
+    final player = Player();
+    final result = Completer<bool>();
+    final errors = player.stream.error.listen((error) {
+      if (error.isNotEmpty && !result.isCompleted) result.complete(false);
+    });
+    final positions = player.stream.position.listen((position) {
+      if (position.inMilliseconds >= 500 && !result.isCompleted) {
+        result.complete(true);
+      }
+    });
+    try {
+      await player.setVolume(0);
+      await player.open(Media(file.path), play: true)
+          .timeout(const Duration(seconds: 15));
+      return await result.future.timeout(const Duration(seconds: 15),
+          onTimeout: () => false);
+    } catch (_) {
+      return false;
+    } finally {
+      await positions.cancel();
+      await errors.cancel();
+      await player.dispose();
     }
   }
 
@@ -223,7 +246,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
       // Retry with a broadly supported MPEG-4 video encoder when the source
       // codec cannot be copied into an MP4 container.
-      if (!ReturnCode.isSuccess(code)) {
+      if (!ReturnCode.isSuccess(code) || !await temporary.exists() || !await _canPlay(temporary)) {
         if (await temporary.exists()) await temporary.delete();
         command = '-y $inputOptions-i ${_quote(source.path)} '
             '-map 0:v:0 -map 0:a? -c:v mpeg4 -q:v 3 -c:a aac -b:a 192k '
@@ -234,13 +257,18 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
       if (!ReturnCode.isSuccess(code) ||
           !await temporary.exists() ||
-          await temporary.length() == 0) {
+          await temporary.length() == 0 || !await _canPlay(temporary)) {
         final logs = await session.getLogs();
         final diagnostic = logs.map((log) => log.getMessage()).join('\n');
         throw StateError(diagnostic.isEmpty ? 'FFmpeg 转换失败' : 'MP4 转换失败：${diagnostic.split('\n').take(3).join(' ')}');
       }
 
-      if (await output.exists()) await output.delete();
+      if (source.path != output.path && await output.exists()) {
+        throw StateError('目标 MP4 已存在，请先重命名或删除');
+      }
+      if (source.path == output.path) {
+        throw StateError('原 MP4 无法播放，保留原文件以避免覆盖');
+      }
       await temporary.rename(output.path);
 
       // Delete the downloaded source and HLS/DASH sidecar segments only after
@@ -270,6 +298,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _retryConversion(_DownloadEntry entry) async {
+    if (_processing) return;
+    _processing = true;
     try {
       await _convertFile(entry.file);
       await _refreshVisibleFiles();
@@ -279,6 +309,9 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           SnackBar(content: Text('转换失败：$error')),
         );
       }
+    } finally {
+      _processing = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -293,12 +326,6 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _play(_DownloadEntry entry) async {
-    if (!entry.isMp4) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('该视频尚未转换为 MP4，请先完成转换')),
-      );
-      return;
-    }
     if (!await entry.file.exists() || await entry.file.length() == 0) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -348,7 +375,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       );
     } else if (choice == 'system') {
       try {
-        final result = await OpenFilex.open(entry.file.path, type: 'video/mp4');
+        final result = await OpenFilex.open(entry.file.path, type: entry.isMp4 ? 'video/mp4' : null);
         if (!mounted) return;
         if (result.type != ResultType.done) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -444,7 +471,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                 SizedBox(height: 12),
                                 Center(child: Text('还没有已完成的视频下载')),
                                 SizedBox(height: 8),
-                                Center(child: Text('下载完成后会在这里自动转换为 MP4', style: TextStyle(fontSize: 12))),
+                                Center(child: Text('下载完成后自动检测播放兼容性', style: TextStyle(fontSize: 12))),
                               ],
                             ),
                           )
@@ -467,9 +494,9 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                   title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
                                   subtitle: Text(
                                     '${_formatSize(size)} · ${modified.toLocal()}'
-                                    '${entry.isMp4 ? ' · MP4 已完成' : conversionError != null ? ' · 转换失败' : ' · 待转换'}',
+                                    '${entry.isMp4 ? ' · MP4 已完成' : conversionError != null ? ' · 转换失败' : ' · 原始格式'}',
                                   ),
-                                  onTap: entry.isMp4 ? () => _play(entry) : null,
+                                  onTap: () => _play(entry),
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -479,10 +506,9 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                           icon: isConverting
                                               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
                                               : const Icon(Icons.sync),
-                                          onPressed: isConverting ? null : () => _retryConversion(entry),
+                                          onPressed: _processing || isConverting ? null : () => _retryConversion(entry),
                                         ),
-                                      if (entry.isMp4)
-                                        IconButton(
+                                      IconButton(
                                           tooltip: '播放',
                                           icon: const Icon(Icons.play_circle_outline),
                                           onPressed: () => _play(entry),
