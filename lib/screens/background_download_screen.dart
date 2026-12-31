@@ -171,7 +171,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                       const Text('暂无后台下载任务'),
                       const SizedBox(height: 6),
                       const Text(
-                        '播放器发起的下载和手动添加的直链下载都会显示在这里。',
+                        '播放页面选择下载后会自动加入此队列；也可以手动添加 HTTP/HTTPS 视频直链。',
                         textAlign: TextAlign.center,
                       ),
                     ],
@@ -187,7 +187,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                   const Padding(
                     padding: EdgeInsets.fromLTRB(4, 4, 4, 8),
                     child: Text(
-                      '播放器下载任务',
+                      '旧版播放器下载任务',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
@@ -219,7 +219,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                   const Padding(
                     padding: EdgeInsets.fromLTRB(4, 12, 4, 8),
                     child: Text(
-                      '后台直链下载任务',
+                      '后台下载队列（播放页面下载会自动加入）',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
