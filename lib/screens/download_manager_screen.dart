@@ -160,9 +160,14 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         if (!await _hasMp4Container(entity)) continue;
         final key = name.toLowerCase();
         final previous = uniqueFiles[key];
-        if (previous == null ||
-            await entity.lastModified() .then((value) => value.isAfter(await previous.lastModified()))) {
+        if (previous == null) {
           uniqueFiles[key] = entity;
+        } else {
+          final currentModified = await entity.lastModified();
+          final previousModified = await previous.lastModified();
+          if (currentModified.isAfter(previousModified)) {
+            uniqueFiles[key] = entity;
+          }
         }
       }
     }
