@@ -88,21 +88,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         }
       }
 
-      final directory = await _downloadDirectory();
-      final entries = <File>[];
-      if (await directory.exists()) {
-        await for (final entity in directory.list(recursive: true, followLinks: false)) {
-          if (entity is! File || entity.path.endsWith('.part') || entity.path.endsWith('.converting.mp4')) continue;
-          final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
-          final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
-          // Show supported downloaded files based on their actual presence on
-          // disk. Do not make visibility depend on a background task record.
-          if (isActive || !_sourceExtensions.contains(extension)) continue;
-          final length = await entity.length();
-          if (length > 0) entries.add(entity);
-        }
-      }
-      entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+      final entries = await _collectVisibleMp4Files(activeFilenames);
       if (mounted) setState(() {
         _files = entries.map(_DownloadEntry.new).toList();
         _loading = false;
@@ -121,7 +107,6 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _refreshVisibleFiles() async {
-    final directory = await _downloadDirectory();
     final activeFilenames = <String>{};
     for (final transfer in FileDownloader().transfers.notifier.value) {
       final status = transfer.statusNotifier.value;
@@ -133,21 +118,57 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       }
     }
 
-    final entries = <File>[];
+    final entries = await _collectVisibleMp4Files(activeFilenames);
+    if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
+  }
+
+  // The download manager is a video library, not a raw download-folder
+  // browser. HLS/DASH playlists, transport-stream fragments, temporary files,
+  // HTML error pages saved with an .mp4 suffix, and duplicate task copies must
+  // never be presented as playable videos.
+  Future<bool> _hasMp4Container(File file) async {
+    try {
+      if (await file.length() < 12) return false;
+      final handle = await file.open();
+      try {
+        await handle.setPosition(4);
+        final marker = await handle.read(4);
+        if (marker.length != 4) return false;
+        final value = String.fromCharCodes(marker);
+        return value == 'ftyp' || value == 'styp';
+      } finally {
+        await handle.close();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<File>> _collectVisibleMp4Files(Set<String> activeFilenames) async {
+    final directory = await _downloadDirectory();
+    final uniqueFiles = <String, File>{};
     if (await directory.exists()) {
       await for (final entity in directory.list(recursive: true, followLinks: false)) {
-        if (entity is! File || entity.path.endsWith('.part')) continue;
-        final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
-        if (!_sourceExtensions.contains(extension)) continue;
-        final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
-        // Keep completed files visible independently of downloader task history.
-        if (isActive || !_sourceExtensions.contains(extension)) continue;
-        final length = await entity.length();
-        if (length > 0) entries.add(entity);
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (!name.toLowerCase().endsWith('.mp4') ||
+            name.toLowerCase().endsWith('.converting.mp4') ||
+            name.toLowerCase().endsWith('.part') ||
+            activeFilenames.contains(name.toLowerCase())) {
+          continue;
+        }
+        if (!await _hasMp4Container(entity)) continue;
+        final key = name.toLowerCase();
+        final previous = uniqueFiles[key];
+        if (previous == null ||
+            await entity.lastModified() .then((value) => value.isAfter(await previous.lastModified()))) {
+          uniqueFiles[key] = entity;
+        }
       }
     }
+    final entries = uniqueFiles.values.toList();
     entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-    if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
+    return entries;
   }
 
   Future<void> _convertCompletedTransfers(List<Transfer> transfers) async {
