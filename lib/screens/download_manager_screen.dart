@@ -1,14 +1,11 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'local_download_player_screen.dart';
 import 'background_download_screen.dart';
-import '../services/download_task_registry.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
   const DownloadManagerScreen({super.key});
@@ -27,28 +24,11 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   List<_DownloadEntry> _files = [];
   bool _loading = true;
   String? _error;
-  bool _hadActiveTasks = false;
 
   @override
   void initState() {
     super.initState();
-    _hadActiveTasks = DownloadTaskRegistry.tasks.value.isNotEmpty;
-    DownloadTaskRegistry.tasks.addListener(_onDownloadTasksChanged);
     _loadFiles();
-  }
-
-  void _onDownloadTasksChanged() {
-    final hasActiveTasks = DownloadTaskRegistry.tasks.value.isNotEmpty;
-    if (_hadActiveTasks && !hasActiveTasks) {
-      _loadFiles();
-    }
-    _hadActiveTasks = hasActiveTasks;
-  }
-
-  @override
-  void dispose() {
-    DownloadTaskRegistry.tasks.removeListener(_onDownloadTasksChanged);
-    super.dispose();
   }
 
   Future<Directory> _downloadDirectory() async {
@@ -197,9 +177,12 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           IconButton(
             tooltip: '后台下载任务',
             icon: const Icon(Icons.cloud_download_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const BackgroundDownloadScreen()),
-            ),
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const BackgroundDownloadScreen()),
+              );
+              if (mounted) await _loadFiles();
+            },
           ),
           IconButton(
             tooltip: '刷新下载列表',
@@ -208,45 +191,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           ),
         ],
       ),
-      body: ValueListenableBuilder<List<DownloadTaskInfo>>(
-        valueListenable: DownloadTaskRegistry.tasks,
-        builder: (context, tasks, _) => Column(
-          children: [
-            if (tasks.isNotEmpty)
-              Card(
-                margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Row(
-                        children: [
-                          Icon(Icons.downloading, color: Colors.green),
-                          SizedBox(width: 8),
-                          Text('正在下载', style: TextStyle(fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      ...tasks.map((task) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('${task.title} · ${task.episode}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                            const SizedBox(height: 4),
-                            Text(task.status, style: Theme.of(context).textTheme.bodySmall),
-                            const SizedBox(height: 4),
-                            LinearProgressIndicator(
-                              value: task.progress > 0 ? task.progress.clamp(0.0, 1.0) : null,
-                            ),
-                          ],
-                        ),
-                      )),
-                    ],
-                  ),
-                ),
-              ),
+      body: Column(
+        children: [
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
@@ -302,8 +248,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                               ),
                             ),
             ),
-          ],
-        ),
+        ],
       ),
     );
   }
