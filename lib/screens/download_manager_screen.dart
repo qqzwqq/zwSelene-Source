@@ -120,12 +120,33 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   Future<void> _refreshVisibleFiles() async {
     final directory = await _downloadDirectory();
+    final completedPaths = <String>{};
+    final activeFilenames = <String>{};
+    for (final transfer in FileDownloader().transfers.notifier.value) {
+      final status = transfer.statusNotifier.value;
+      if (status == TaskStatus.complete) {
+        try {
+          final file = await transfer.file;
+          if (await file.exists()) completedPaths.add(file.absolute.path);
+        } catch (_) {}
+      } else if (status == TaskStatus.running ||
+          status == TaskStatus.enqueued ||
+          status == TaskStatus.paused ||
+          status == TaskStatus.waitingToRetry) {
+        activeFilenames.add(transfer.task.filename.toLowerCase());
+      }
+    }
+
     final entries = <File>[];
     if (await directory.exists()) {
       await for (final entity in directory.list(recursive: true, followLinks: false)) {
         if (entity is! File || entity.path.endsWith('.part')) continue;
         final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
         if (!_sourceExtensions.contains(extension)) continue;
+        final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
+        final isCompletedSource = completedPaths.contains(entity.absolute.path);
+        // Keep legacy/final MP4s visible, but never expose a still-running task's file.
+        if (isActive || (extension != 'mp4' && !isCompletedSource)) continue;
         final length = await entity.length();
         if (length > 0) entries.add(entity);
       }
