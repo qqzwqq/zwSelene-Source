@@ -215,8 +215,37 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     final cached = _playabilityCache[cacheKey];
     if (cached != null) return cached;
 
-    // MediaKit decides whether the completed file is actually playable.
-    final playable = await _canPlay(file);
+    bool playable;
+    if (extension == 'm3u8') {
+      // A local HLS playlist is a single playable entry; do not probe every
+      // transport-stream segment separately (that made large downloads hang).
+      playable = false;
+      try {
+        final manifest = await file.openRead(0, 256 * 1024)
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join();
+        final lines = manifest.split(RegExp(r'\\r?\\n'))
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty)
+            .toList();
+        final hasHeader = lines.any((line) => line == '#EXTM3U');
+        final hasMedia = lines.any((line) => line.startsWith('#EXTINF:'));
+        final segment = lines.firstWhere(
+          (line) => !line.startsWith('#') && !line.startsWith('http'),
+          orElse: () => '',
+        );
+        if (hasHeader && hasMedia && segment.isNotEmpty) {
+          final segmentPath = Uri.parse(segment).path;
+          playable = await File('${file.parent.path}/$segmentPath').exists();
+        }
+      } catch (_) {
+        playable = false;
+      }
+    } else {
+      // Keep decoder probing bounded; a single bad file must not stall the
+      // whole download manager for tens of seconds.
+      playable = await _canPlay(file);
+    }
     _playabilityCache[cacheKey] = playable;
     if (_playabilityCache.length > 300) _playabilityCache.clear();
     return playable;
@@ -224,35 +253,58 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   Future<List<File>> _collectVisibleVideoFiles(Set<String> activeFilenames) async {
     final directory = await _downloadDirectory();
-    final uniqueFiles = <String, File>{};
-    if (await directory.exists()) {
-      await for (final entity in directory.list(recursive: true, followLinks: false)) {
-        if (entity is! File) continue;
-        final name = entity.uri.pathSegments.last;
-        final lowerName = name.toLowerCase();
-        final extension = lowerName.contains('.')
-            ? lowerName.split('.').last
-            : '';
-        if (!_visibleVideoExtensions.contains(extension) ||
-            lowerName.endsWith('.part') ||
-            lowerName.endsWith('.converting.mp4') ||
-            lowerName.startsWith('.') ||
-            activeFilenames.contains(lowerName)) {
-          continue;
-        }
-        if (!await _isPlayableVideo(entity, extension)) continue;
+    if (!await directory.exists()) return <File>[];
 
-        // Deduplicate same-named files from nested task folders.
-        final previous = uniqueFiles[lowerName];
-        if (previous == null) {
-          uniqueFiles[lowerName] = entity;
-        } else {
-          final currentModified = await entity.lastModified();
-          final previousModified = await previous.lastModified();
-          if (currentModified.isAfter(previousModified)) {
-            uniqueFiles[lowerName] = entity;
-          }
-        }
+    final candidates = <File>[];
+    final hlsDirectories = <String>{};
+    await for (final entity in directory.list(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      final lowerName = name.toLowerCase();
+      final extension = lowerName.contains('.') ? lowerName.split('.').last : '';
+      if (!_visibleVideoExtensions.contains(extension) ||
+          lowerName.endsWith('.part') ||
+          lowerName.endsWith('.converting.mp4') ||
+          lowerName.startsWith('.') ||
+          activeFilenames.contains(lowerName)) {
+        continue;
+      }
+      candidates.add(entity);
+      if (extension == 'm3u8') hlsDirectories.add(entity.parent.path);
+    }
+
+    // HLS segment files belong to their playlist and must not appear as
+    // independent videos in the list.
+    final filtered = candidates.where((file) {
+      final ext = file.uri.pathSegments.last.split('.').last.toLowerCase();
+      if (const {'ts', 'mts', 'm2ts'}.contains(ext) &&
+          hlsDirectories.contains(file.parent.path)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    // Probe in small parallel batches rather than serially waiting on every
+    // file. This keeps the first screen responsive with large download folders.
+    final playableFiles = <File>[];
+    for (var start = 0; start < filtered.length; start += 4) {
+      final batch = filtered.skip(start).take(4).toList();
+      final results = await Future.wait(batch.map((file) {
+        final ext = file.uri.pathSegments.last.split('.').last.toLowerCase();
+        return _isPlayableVideo(file, ext);
+      }));
+      for (var i = 0; i < batch.length; i++) {
+        if (results[i]) playableFiles.add(batch[i]);
+      }
+    }
+
+    final uniqueFiles = <String, File>{};
+    for (final file in playableFiles) {
+      final key = file.uri.pathSegments.last.toLowerCase();
+      final previous = uniqueFiles[key];
+      if (previous == null ||
+          (await file.lastModified()).isAfter(await previous.lastModified())) {
+        uniqueFiles[key] = file;
       }
     }
     final entries = uniqueFiles.values.toList();
@@ -299,8 +351,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     try {
       await player.setVolume(0);
       await player.open(Media(file.path), play: true)
-          .timeout(const Duration(seconds: 15));
-      return await result.future.timeout(const Duration(seconds: 6),
+          .timeout(const Duration(seconds: 4));
+      return await result.future.timeout(const Duration(seconds: 3),
           onTimeout: () => false);
     } catch (_) {
       return false;
