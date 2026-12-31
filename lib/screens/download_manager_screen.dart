@@ -89,6 +89,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         }
       }
 
+      await _importCompletedTransferFiles(transfers);
       final entries = await _collectVisibleVideoFiles(activeFilenames);
       if (mounted) setState(() {
         _files = entries.map(_DownloadEntry.new).toList();
@@ -123,79 +124,71 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
   }
 
-  // The download manager is a video library, not a raw download-folder
-  // browser. Keep real playable video files in their original formats while
-  // excluding playlists, HLS/DASH fragments, temporary files and junk data.
+  // Keep formats that MediaKit can decode. Playlist manifests are excluded;
+  // transport-stream files are allowed and verified by the in-app decoder.
   static const Set<String> _visibleVideoExtensions = {
-    'mp4', 'mkv', 'webm', 'mov', 'avi', 'flv',
-    'mpg', 'mpeg', 'm4v', 'wmv', '3gp',
+    'mp4', 'mkv', 'webm', 'mov', 'avi', 'flv', 'ts', 'mts', 'm2ts',
+    'mpg', 'mpeg', 'm2v', 'm4v', 'wmv', 'asf', '3gp', '3g2',
+    'ogv', 'vob',
   };
 
-  Future<bool> _hasVideoContainer(File file, String extension) async {
-    try {
-      final length = await file.length();
-      if (length < 16) return false;
-      final handle = await file.open();
-      late List<int> header;
-      try {
-        header = await handle.read(16);
-      } finally {
-        await handle.close();
-      }
-      if (header.length < 12) return false;
+  bool _isVisibleVideoExtension(String name) {
+    final lowerName = name.toLowerCase();
+    if (!lowerName.contains('.')) return false;
+    return _visibleVideoExtensions.contains(lowerName.split('.').last);
+  }
 
-      String ascii(List<int> bytes) => String.fromCharCodes(bytes);
-      switch (extension) {
-        case 'mp4':
-        case 'm4v':
-        case 'mov':
-          return ascii(header.sublist(4, 8)) == 'ftyp' ||
-              ascii(header.sublist(4, 8)) == 'styp' ||
-              ascii(header.sublist(4, 8)) == 'moov';
-        case 'mkv':
-        case 'webm':
-          return header[0] == 0x1A && header[1] == 0x45 &&
-              header[2] == 0xDF && header[3] == 0xA3;
-        case 'avi':
-          return ascii(header.sublist(0, 4)) == 'RIFF' &&
-              ascii(header.sublist(8, 12)) == 'AVI ';
-        case 'flv':
-          return ascii(header.sublist(0, 3)) == 'FLV';
-        case 'wmv':
-          const asf = <int>[
-            0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
-            0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
-          ];
-          return header.length >= 16 &&
-              List<int>.generate(16, (i) => header[i]).join(',') == asf.join(',');
-        case 'mpg':
-        case 'mpeg':
-          return header[0] == 0x00 && header[1] == 0x00 &&
-              header[2] == 0x01 &&
-              (header[3] == 0xBA || header[3] == 0xB3);
-        case '3gp':
-          return ascii(header.sublist(4, 8)) == 'ftyp';
-        default:
-          return false;
+  Future<void> _importCompletedTransferFiles(List<Transfer> transfers) async {
+    final directory = await _downloadDirectory();
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    for (final transfer in transfers) {
+      if (transfer.statusNotifier.value != TaskStatus.complete) continue;
+      try {
+        final source = await transfer.file;
+        if (!await source.exists() ||
+            await source.length() == 0 ||
+            !_isVisibleVideoExtension(source.uri.pathSegments.last)) {
+          continue;
+        }
+        final sourcePath = source.absolute.path;
+        final managedPath = directory.absolute.path;
+        if (sourcePath == managedPath ||
+            sourcePath.startsWith(managedPath + Platform.pathSeparator)) {
+          continue;
+        }
+
+        var destination = File('${directory.path}/${source.uri.pathSegments.last}');
+        if (await destination.exists()) {
+          if (await destination.length() == await source.length()) continue;
+          final name = source.uri.pathSegments.last;
+          final dot = name.lastIndexOf('.');
+          final stem = dot > 0 ? name.substring(0, dot) : name;
+          final extension = dot > 0 ? name.substring(dot) : '';
+          destination = File(
+            '${directory.path}/${stem}_background_${transfer.task.taskId.hashCode.abs()}$extension',
+          );
+          if (await destination.exists() &&
+              await destination.length() == await source.length()) {
+            continue;
+          }
+        }
+        await source.copy(destination.path);
+      } catch (error) {
+        debugPrint('导入后台下载文件失败: $error');
       }
-    } catch (_) {
-      return false;
     }
   }
 
   Future<bool> _isPlayableVideo(File file, String extension) async {
     final stat = await file.stat();
-    final cacheKey = '${file.path}|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
+    final cacheKey =
+        '${file.path}|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
     final cached = _playabilityCache[cacheKey];
     if (cached != null) return cached;
 
-    final hasContainer = await _hasVideoContainer(file, extension);
-    if (!hasContainer) {
-      _playabilityCache[cacheKey] = false;
-      return false;
-    }
-
-    // Verify the actual decoder can open the file and advance playback.
+    // MediaKit decides whether the completed file is actually playable.
     final playable = await _canPlay(file);
     _playabilityCache[cacheKey] = playable;
     if (_playabilityCache.length > 300) _playabilityCache.clear();
@@ -222,17 +215,15 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         }
         if (!await _isPlayableVideo(entity, extension)) continue;
 
-        // Same-named copies in nested task folders are represented only once;
-        // prefer the newest complete file.
-        final key = lowerName;
-        final previous = uniqueFiles[key];
+        // Deduplicate same-named files from nested task folders.
+        final previous = uniqueFiles[lowerName];
         if (previous == null) {
-          uniqueFiles[key] = entity;
+          uniqueFiles[lowerName] = entity;
         } else {
           final currentModified = await entity.lastModified();
           final previousModified = await previous.lastModified();
           if (currentModified.isAfter(previousModified)) {
-            uniqueFiles[key] = entity;
+            uniqueFiles[lowerName] = entity;
           }
         }
       }
