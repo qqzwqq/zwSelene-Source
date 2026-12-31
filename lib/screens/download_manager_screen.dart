@@ -7,6 +7,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'local_download_player_screen.dart';
+import 'background_download_screen.dart';
 import '../services/download_task_registry.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
@@ -193,6 +194,13 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       appBar: AppBar(
         title: const Text('下载管理'),
         actions: [
+          IconButton(
+            tooltip: '后台下载任务',
+            icon: const Icon(Icons.cloud_download_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const BackgroundDownloadScreen()),
+            ),
+          ),
           IconButton(
             tooltip: '刷新下载列表',
             onPressed: _loading ? null : _loadFiles,
