@@ -73,21 +73,14 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     if (_processing) return;
     if (mounted && !_loading) setState(() => _error = null);
     try {
-      final completedPaths = <String>{};
+      // The download manager is file-based, not task-record-based. Completed
+      // files must remain visible even after their background task record is
+      // removed from the downloader database.
       final activeFilenames = <String>{};
       final transfers = FileDownloader().transfers.notifier.value;
       for (final transfer in transfers) {
         final status = transfer.statusNotifier.value;
-        if (status == TaskStatus.complete) {
-          try {
-            final file = await transfer.file;
-            if (await file.exists() && await file.length() > 0) {
-              completedPaths.add(file.absolute.path);
-            }
-          } catch (_) {
-            // A completed task may have been cleaned up by the downloader.
-          }
-        } else if (status == TaskStatus.running ||
+        if (status == TaskStatus.running ||
             status == TaskStatus.enqueued ||
             status == TaskStatus.paused ||
             status == TaskStatus.waitingToRetry) {
@@ -101,11 +94,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         await for (final entity in directory.list(recursive: true, followLinks: false)) {
           if (entity is! File || entity.path.endsWith('.part') || entity.path.endsWith('.converting.mp4')) continue;
           final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
-          final isLegacyMp4 = extension == 'mp4';
           final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
-          final isCompletedSource = completedPaths.contains(entity.absolute.path) &&
-              _sourceExtensions.contains(extension);
-          if (isActive || (!isLegacyMp4 && !isCompletedSource)) continue;
+          // Show supported downloaded files based on their actual presence on
+          // disk. Do not make visibility depend on a background task record.
+          if (isActive || !_sourceExtensions.contains(extension)) continue;
           final length = await entity.length();
           if (length > 0) entries.add(entity);
         }
@@ -130,16 +122,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   Future<void> _refreshVisibleFiles() async {
     final directory = await _downloadDirectory();
-    final completedPaths = <String>{};
     final activeFilenames = <String>{};
     for (final transfer in FileDownloader().transfers.notifier.value) {
       final status = transfer.statusNotifier.value;
-      if (status == TaskStatus.complete) {
-        try {
-          final file = await transfer.file;
-          if (await file.exists()) completedPaths.add(file.absolute.path);
-        } catch (_) {}
-      } else if (status == TaskStatus.running ||
+      if (status == TaskStatus.running ||
           status == TaskStatus.enqueued ||
           status == TaskStatus.paused ||
           status == TaskStatus.waitingToRetry) {
@@ -154,9 +140,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
         if (!_sourceExtensions.contains(extension)) continue;
         final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
-        final isCompletedSource = completedPaths.contains(entity.absolute.path);
-        // Keep legacy/final MP4s visible, but never expose a still-running task's file.
-        if (isActive || (extension != 'mp4' && !isCompletedSource)) continue;
+        // Keep completed files visible independently of downloader task history.
+        if (isActive || !_sourceExtensions.contains(extension)) continue;
         final length = await entity.length();
         if (length > 0) entries.add(entity);
       }
