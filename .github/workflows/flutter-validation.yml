@@ -7,6 +7,7 @@ on:
       - feature-home-recommend-update-download
       - main
       - feature/dual-player-v1.6.18
+      - test/background-download
   pull_request:
     branches:
       - main
@@ -121,3 +122,36 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
       - name: Build Windows debug app
         run: flutter build windows --debug --no-pub
+
+  apple-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze Apple targets
+        run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+      - name: Build macOS debug app
+        run: flutter build macos --debug --no-pub
+      - name: Build iOS debug app (no code signing)
+        run: flutter build ios --debug --no-codesign --no-pub
+      - name: Upload macOS debug app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selene-macOS-Debug-App
+          path: build/macos/Build/Products/Debug/Selene.app
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload iOS debug app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selene-iOS-Debug-App
+          path: build/ios/iphoneos/Runner.app
+          if-no-files-found: error
+          retention-days: 14
