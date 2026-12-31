@@ -72,14 +72,13 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _loadFiles() async {
-    if (_processing) return;
     if (mounted && !_loading) setState(() => _error = null);
     try {
-      // The download manager is file-based, not task-record-based. Completed
-      // files must remain visible even after their background task record is
-      // removed from the downloader database.
-      final activeFilenames = <String>{};
+      // Render files already in the managed folder first. Importing a large
+      // completed transfer or probing a decoder must never hold the page on
+      // its initial spinner.
       final transfers = FileDownloader().transfers.notifier.value;
+      final activeFilenames = <String>{};
       for (final transfer in transfers) {
         final status = transfer.statusNotifier.value;
         if (status == TaskStatus.running ||
@@ -90,23 +89,54 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         }
       }
 
-      await _importCompletedTransferFiles(transfers);
       final entries = await _collectVisibleVideoFiles(activeFilenames);
-      if (mounted) setState(() {
+      if (!mounted) return;
+      setState(() {
         _files = entries.map(_DownloadEntry.new).toList();
         _loading = false;
+        _error = null;
       });
 
-      // Only completed background tasks are handed to FFmpeg. In-progress
-      // files never enter the conversion pipeline.
-      await _convertCompletedTransfers(transfers);
-      if (mounted) await _refreshVisibleFiles();
+      // Copying completed files can take a long time for large videos. Do it
+      // after the first render, then refresh the list when the import ends.
+      unawaited(_finishCompletedDownloads(transfers));
+      unawaited(_validateVisibleFiles(entries));
     } catch (error) {
       if (mounted) setState(() {
         _error = error.toString();
         _loading = false;
       });
     }
+  }
+
+  Future<void> _finishCompletedDownloads(List<Transfer> transfers) async {
+    try {
+      await _importCompletedTransferFiles(transfers);
+      await _convertCompletedTransfers(transfers);
+      if (mounted) await _refreshVisibleFiles();
+    } catch (error) {
+      debugPrint('处理已完成下载失败: $error');
+    }
+  }
+
+  Future<void> _validateVisibleFiles(List<File> candidates) async {
+    final playable = <File>[];
+    for (var start = 0; start < candidates.length; start += 4) {
+      final batch = candidates.skip(start).take(4).toList();
+      final results = await Future.wait(batch.map((file) {
+        final ext = file.uri.pathSegments.last.split('.').last.toLowerCase();
+        return _isPlayableVideo(file, ext);
+      }));
+      for (var i = 0; i < batch.length; i++) {
+        if (results[i]) playable.add(batch[i]);
+      }
+      if (mounted) {
+        setState(() => _files = playable.map(_DownloadEntry.new).toList()
+          ..addAll(candidates.skip(start + batch.length)
+              .map(_DownloadEntry.new)));
+      }
+    }
+    if (mounted) setState(() => _files = playable.map(_DownloadEntry.new).toList());
   }
 
   Future<void> _refreshVisibleFiles() async {
@@ -285,22 +315,11 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       return true;
     }).toList();
 
-    // Probe in small parallel batches rather than serially waiting on every
-    // file. This keeps the first screen responsive with large download folders.
-    final playableFiles = <File>[];
-    for (var start = 0; start < filtered.length; start += 4) {
-      final batch = filtered.skip(start).take(4).toList();
-      final results = await Future.wait(batch.map((file) {
-        final ext = file.uri.pathSegments.last.split('.').last.toLowerCase();
-        return _isPlayableVideo(file, ext);
-      }));
-      for (var i = 0; i < batch.length; i++) {
-        if (results[i]) playableFiles.add(batch[i]);
-      }
-    }
-
+    // Return recognized video candidates immediately. Decoder probing is
+    // performed after the first frame is rendered, so a slow/broken codec
+    // cannot keep the whole download manager spinning.
     final uniqueFiles = <String, File>{};
-    for (final file in playableFiles) {
+    for (final file in filtered) {
       final key = file.uri.pathSegments.last.toLowerCase();
       final previous = uniqueFiles[key];
       if (previous == null ||
