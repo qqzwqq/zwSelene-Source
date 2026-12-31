@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:background_downloader/background_downloader.dart';
+import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_https/return_code.dart';
 
 import 'local_download_player_screen.dart';
 import 'background_download_screen.dart';
@@ -18,17 +22,45 @@ class _DownloadEntry {
   const _DownloadEntry(this.file);
   final File file;
   String get name => file.uri.pathSegments.last;
+  String get extension => name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  bool get isMp4 => extension == 'mp4';
 }
 
 class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   List<_DownloadEntry> _files = [];
   bool _loading = true;
+  bool _processing = false;
   String? _error;
+  String? _convertingPath;
+  String? _conversionMessage;
+  final Set<String> _attemptedTaskIds = <String>{};
+  final Map<String, String> _conversionErrors = <String, String>{};
+  Timer? _refreshTimer;
+
+  static const Set<String> _sourceExtensions = {
+    'm3u8', 'mpd', 'mkv', 'webm', 'mov', 'avi', 'ts', 'flv',
+    'mpg', 'mpeg', 'm4v', 'wmv', '3gp', 'bin', 'mp4',
+  };
 
   @override
   void initState() {
     super.initState();
+    FileDownloader().transfers.notifier.addListener(_onTransfersChanged);
     _loadFiles();
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    FileDownloader().transfers.notifier.removeListener(_onTransfersChanged);
+    super.dispose();
+  }
+
+  void _onTransfersChanged() {
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) _loadFiles();
+    });
   }
 
   Future<Directory> _downloadDirectory() async {
@@ -37,31 +69,186 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _loadFiles() async {
-    if (mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
+    if (_processing) return;
+    if (mounted && !_loading) setState(() => _error = null);
     try {
+      final completedPaths = <String>{};
+      final transfers = FileDownloader().transfers.notifier.value;
+      for (final transfer in transfers) {
+        if (transfer.statusNotifier.value != TaskStatus.complete) continue;
+        try {
+          final file = await transfer.file;
+          if (await file.exists() && await file.length() > 0) {
+            completedPaths.add(file.absolute.path);
+          }
+        } catch (_) {
+          // A completed task may have been cleaned up by the downloader.
+        }
+      }
+
       final directory = await _downloadDirectory();
       final entries = <File>[];
       if (await directory.exists()) {
-        await for (final entity in directory.list(followLinks: false)) {
-          if (entity is File &&
-              entity.path.toLowerCase().endsWith('.mp4') &&
-              !entity.path.toLowerCase().endsWith('.part')) {
-            final length = await entity.length();
-            if (length > 0) entries.add(entity);
-          }
+        await for (final entity in directory.list(recursive: true, followLinks: false)) {
+          if (entity is! File || entity.path.endsWith('.part')) continue;
+          final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
+          final isLegacyMp4 = extension == 'mp4';
+          final isCompletedSource = completedPaths.contains(entity.absolute.path) &&
+              _sourceExtensions.contains(extension);
+          if (!isLegacyMp4 && !isCompletedSource) continue;
+          final length = await entity.length();
+          if (length > 0) entries.add(entity);
         }
       }
       entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-      if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
+      if (mounted) setState(() {
+        _files = entries.map(_DownloadEntry.new).toList();
+        _loading = false;
+      });
+
+      // Only completed background tasks are handed to FFmpeg. In-progress
+      // files never enter the conversion pipeline.
+      await _convertCompletedTransfers(transfers);
+      if (mounted) await _refreshVisibleFiles();
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) setState(() {
+        _error = error.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _refreshVisibleFiles() async {
+    final directory = await _downloadDirectory();
+    final entries = <File>[];
+    if (await directory.exists()) {
+      await for (final entity in directory.list(recursive: true, followLinks: false)) {
+        if (entity is! File || entity.path.endsWith('.part')) continue;
+        final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
+        if (!_sourceExtensions.contains(extension)) continue;
+        final length = await entity.length();
+        if (length > 0) entries.add(entity);
+      }
+    }
+    entries.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
+  }
+
+  Future<void> _convertCompletedTransfers(List<Transfer> transfers) async {
+    if (_processing) return;
+    _processing = true;
+    try {
+      for (final transfer in transfers) {
+        if (transfer.statusNotifier.value != TaskStatus.complete) continue;
+        final taskId = transfer.task.taskId;
+        if (_attemptedTaskIds.contains(taskId)) continue;
+        File? source;
+        try {
+          source = await transfer.file;
+          if (!await source.exists() || await source.length() == 0) continue;
+          final extension = source.uri.pathSegments.last.split('.').last.toLowerCase();
+          if (extension == 'mp4') {
+            _attemptedTaskIds.add(taskId);
+            continue;
+          }
+          if (!_sourceExtensions.contains(extension)) continue;
+          _attemptedTaskIds.add(taskId);
+          await _convertFile(source);
+        } catch (error) {
+          if (source != null) _conversionErrors[source.path] = error.toString();
+        }
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      _processing = false;
+    }
+  }
+
+  String _quote(String value) => '"${value.replaceAll('"', r'\\"')}"';
+
+  Future<void> _convertFile(File source) async {
+    if (!await source.exists()) return;
+    final sourceName = source.uri.pathSegments.last;
+    final baseName = sourceName.contains('.')
+        ? sourceName.substring(0, sourceName.lastIndexOf('.'))
+        : sourceName;
+    final output = File('${source.parent.path}/$baseName.mp4');
+    final temporary = File('${source.parent.path}/$baseName.converting.mp4');
+    if (mounted) setState(() {
+      _convertingPath = source.path;
+      _conversionMessage = '正在转换：$sourceName';
+      _conversionErrors.remove(source.path);
+    });
+
+    try {
+      if (await temporary.exists()) await temporary.delete();
+      final inputOptions = sourceName.toLowerCase().endsWith('.m3u8') ||
+              sourceName.toLowerCase().endsWith('.mpd')
+          ? '-protocol_whitelist "file,crypto,data" -allowed_extensions ALL '
+          : '';
+      var command = '-y $inputOptions-i ${_quote(source.path)} '
+          '-map 0:v:0 -map 0:a? -c:v copy -c:a aac -b:a 192k '
+          '-movflags +faststart -f mp4 ${_quote(temporary.path)}';
+      var session = await FFmpegKit.execute(command);
+      var code = await session.getReturnCode();
+
+      // Retry with a broadly supported MPEG-4 video encoder when the source
+      // codec cannot be copied into an MP4 container.
+      if (!ReturnCode.isSuccess(code)) {
+        if (await temporary.exists()) await temporary.delete();
+        command = '-y $inputOptions-i ${_quote(source.path)} '
+            '-map 0:v:0 -map 0:a? -c:v mpeg4 -q:v 3 -c:a aac -b:a 192k '
+            '-movflags +faststart -f mp4 ${_quote(temporary.path)}';
+        session = await FFmpegKit.execute(command);
+        code = await session.getReturnCode();
+      }
+
+      if (!ReturnCode.isSuccess(code) ||
+          !await temporary.exists() ||
+          await temporary.length() == 0) {
+        final logs = await session.getLogs();
+        final diagnostic = logs.map((log) => log.getMessage()).join('\n');
+        throw StateError(diagnostic.isEmpty ? 'FFmpeg 转换失败' : 'MP4 转换失败：${diagnostic.split('\n').take(3).join(' ')}');
+      }
+
+      if (await output.exists()) await output.delete();
+      await temporary.rename(output.path);
+
+      // Delete the downloaded source and HLS/DASH sidecar segments only after
+      // the MP4 has been verified and atomically moved into place.
+      if (source.path != output.path && await source.exists()) {
+        await source.delete();
+      }
+      if (source.parent.path.contains('/source_') ||
+          source.parent.path.contains('\\source_')) {
+        if (await source.parent.exists()) {
+          await for (final item in source.parent.list()) {
+            if (item is File && item.path != output.path) await item.delete();
+          }
+        }
+      }
+      _conversionErrors.remove(source.path);
+    } catch (error) {
+      if (await temporary.exists()) await temporary.delete();
+      _conversionErrors[source.path] = error.toString();
+      rethrow;
+    } finally {
+      if (mounted) setState(() {
+        _convertingPath = null;
+        _conversionMessage = null;
+      });
+    }
+  }
+
+  Future<void> _retryConversion(_DownloadEntry entry) async {
+    try {
+      await _convertFile(entry.file);
+      await _refreshVisibleFiles();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('转换失败：$error')),
+        );
+      }
     }
   }
 
@@ -76,6 +263,12 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _play(_DownloadEntry entry) async {
+    if (!entry.isMp4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该视频尚未转换为 MP4，请先完成转换')),
+      );
+      return;
+    }
     if (!await entry.file.exists() || await entry.file.length() == 0) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -193,61 +386,89 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       ),
       body: Column(
         children: [
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                      ? Center(child: Text('读取下载目录失败：$_error'))
-                      : _files.isEmpty
-                          ? RefreshIndicator(
-                              onRefresh: _loadFiles,
-                              child: ListView(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                children: const [
-                                  SizedBox(height: 180),
-                                  Icon(Icons.download_for_offline_outlined, size: 54),
-                                  SizedBox(height: 12),
-                                  Center(child: Text('还没有已完成的视频下载')),
-                                  SizedBox(height: 8),
-                                  Center(child: Text('下载完成的 MP4 会保存在应用本地目录', style: TextStyle(fontSize: 12))),
-                                ],
-                              ),
-                            )
-                          : RefreshIndicator(
-                              onRefresh: _loadFiles,
-                              child: ListView.separated(
-                                padding: const EdgeInsets.all(12),
-                                itemCount: _files.length,
-                                separatorBuilder: (_, __) => const Divider(height: 1),
-                                itemBuilder: (context, index) {
-                                  final entry = _files[index];
-                                  final size = entry.file.lengthSync();
-                                  final modified = entry.file.lastModifiedSync();
-                                  return ListTile(
-                                    leading: const CircleAvatar(child: Icon(Icons.movie)),
-                                    title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                                    subtitle: Text('${_formatSize(size)} · ${modified.toLocal()}'),
-                                    onTap: () => _play(entry),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
+          if (_convertingPath != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_conversionMessage ?? '正在转换 MP4'),
+                  const SizedBox(height: 6),
+                  const LinearProgressIndicator(),
+                ],
+              ),
+            ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? Center(child: Text('读取下载目录失败：$_error'))
+                    : _files.isEmpty
+                        ? RefreshIndicator(
+                            onRefresh: _loadFiles,
+                            child: ListView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              children: const [
+                                SizedBox(height: 180),
+                                Icon(Icons.download_for_offline_outlined, size: 54),
+                                SizedBox(height: 12),
+                                Center(child: Text('还没有已完成的视频下载')),
+                                SizedBox(height: 8),
+                                Center(child: Text('下载完成后会在这里自动转换为 MP4', style: TextStyle(fontSize: 12))),
+                              ],
+                            ),
+                          )
+                        : RefreshIndicator(
+                            onRefresh: _loadFiles,
+                            child: ListView.separated(
+                              padding: const EdgeInsets.all(12),
+                              itemCount: _files.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1),
+                              itemBuilder: (context, index) {
+                                final entry = _files[index];
+                                final size = entry.file.lengthSync();
+                                final modified = entry.file.lastModifiedSync();
+                                final isConverting = _convertingPath == entry.file.path;
+                                final conversionError = _conversionErrors[entry.file.path];
+                                return ListTile(
+                                  leading: CircleAvatar(
+                                    child: Icon(entry.isMp4 ? Icons.movie : Icons.video_file_outlined),
+                                  ),
+                                  title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                                  subtitle: Text(
+                                    '${_formatSize(size)} · ${modified.toLocal()}'
+                                    '${entry.isMp4 ? ' · MP4 已完成' : conversionError != null ? ' · 转换失败' : ' · 待转换'}',
+                                  ),
+                                  onTap: entry.isMp4 ? () => _play(entry) : null,
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (!entry.isMp4)
+                                        IconButton(
+                                          tooltip: isConverting ? '正在转换' : '转换为 MP4',
+                                          icon: isConverting
+                                              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                                              : const Icon(Icons.sync),
+                                          onPressed: isConverting ? null : () => _retryConversion(entry),
+                                        ),
+                                      if (entry.isMp4)
                                         IconButton(
                                           tooltip: '播放',
                                           icon: const Icon(Icons.play_circle_outline),
                                           onPressed: () => _play(entry),
                                         ),
-                                        IconButton(
-                                          tooltip: '删除',
-                                          icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
-                                          onPressed: () => _delete(entry),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
+                                      IconButton(
+                                        tooltip: '删除',
+                                        icon: Icon(Icons.delete_outline, color: isDark ? Colors.red[300] : Colors.red),
+                                        onPressed: () => _delete(entry),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
                             ),
-            ),
+                          ),
+          ),
         ],
       ),
     );
