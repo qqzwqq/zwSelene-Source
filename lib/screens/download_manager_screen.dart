@@ -32,6 +32,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   List<_DownloadEntry> _files = [];
   bool _loading = true;
   bool _processing = false;
+  bool _postProcessingInProgress = false;
+  bool _scanInProgress = false;
+  bool _scanRequested = false;
+  String _lastCompletedTransferSignature = '';
   String? _error;
   String? _convertingPath;
   String? _conversionMessage;
@@ -40,10 +44,19 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   final Map<String, bool> _playabilityCache = <String, bool>{};
   Timer? _refreshTimer;
 
+  // Raw HLS/DASH segments are never standalone downloads. Only the parent
+  // manifest or a real video container may enter the conversion pipeline.
   static const Set<String> _sourceExtensions = {
-    'm3u8', 'mpd', 'mkv', 'webm', 'mov', 'avi', 'ts', 'flv',
-    'mpg', 'mpeg', 'm4v', 'wmv', '3gp', 'bin', 'mp4',
+    'm3u8', 'mpd', 'mkv', 'webm', 'mov', 'avi', 'flv',
+    'mpg', 'mpeg', 'm4v', 'wmv', '3gp', 'mp4',
   };
+
+  bool _isSegmentArtifact(String name) {
+    final lower = name.toLowerCase();
+    return RegExp(r'(?:^|[_-])seg(?:ment)?[_-]?\\d+').hasMatch(lower) ||
+        lower.endsWith('.tsj') || lower.endsWith('.m4s') ||
+        lower.endsWith('.aac') || lower.endsWith('.key');
+  }
 
   @override
   void initState() {
@@ -60,8 +73,18 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   void _onTransfersChanged() {
+    // Progress notifications fire repeatedly while a large file is being
+    // downloaded. They must not trigger directory scans or alter file sizes
+    // in the completed-download list. Refresh only when completed tasks change.
+    final completed = FileDownloader().transfers.notifier.value
+        .where((transfer) => transfer.statusNotifier.value == TaskStatus.complete)
+        .map((transfer) => transfer.task.taskId)
+        .toList()..sort();
+    final signature = completed.join('|');
+    if (signature == _lastCompletedTransferSignature) return;
+    _lastCompletedTransferSignature = signature;
     _refreshTimer?.cancel();
-    _refreshTimer = Timer(const Duration(milliseconds: 900), () {
+    _refreshTimer = Timer(const Duration(milliseconds: 500), () {
       if (mounted) _loadFiles();
     });
   }
@@ -72,6 +95,11 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _loadFiles() async {
+    if (_scanInProgress) {
+      _scanRequested = true;
+      return;
+    }
+    _scanInProgress = true;
     if (mounted && !_loading) setState(() => _error = null);
     try {
       // Render files already in the managed folder first. Importing a large
@@ -106,16 +134,26 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         _error = error.toString();
         _loading = false;
       });
+    } finally {
+      _scanInProgress = false;
+      if (_scanRequested && mounted) {
+        _scanRequested = false;
+        unawaited(_loadFiles());
+      }
     }
   }
 
   Future<void> _finishCompletedDownloads(List<Transfer> transfers) async {
+    if (_postProcessingInProgress) return;
+    _postProcessingInProgress = true;
     try {
       await _importCompletedTransferFiles(transfers);
       await _convertCompletedTransfers(transfers);
       if (mounted) await _refreshVisibleFiles();
     } catch (error) {
       debugPrint('处理已完成下载失败: $error');
+    } finally {
+      _postProcessingInProgress = false;
     }
   }
 
@@ -152,13 +190,18 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     }
 
     final entries = await _collectVisibleVideoFiles(activeFilenames);
-    if (mounted) setState(() => _files = entries.map(_DownloadEntry.new).toList());
+    if (mounted) {
+      setState(() => _files = entries.map(_DownloadEntry.new).toList());
+      // A post-import refresh must use the same validation gate as the first
+      // scan; otherwise raw or incomplete files reappear in the list.
+      unawaited(_validateVisibleFiles(entries));
+    }
   }
 
   // Keep formats that MediaKit can decode. Playlist manifests are excluded;
   // transport-stream files are allowed and verified by the in-app decoder.
   static const Set<String> _visibleVideoExtensions = {
-    'mp4', 'm3u8', 'mkv', 'webm', 'mov', 'avi', 'flv', 'ts', 'mts', 'm2ts',
+    'mp4', 'm3u8', 'mpd', 'mkv', 'webm', 'mov', 'avi', 'flv',
     'mpg', 'mpeg', 'm2v', 'm4v', 'wmv', 'asf', '3gp', '3g2',
     'ogv', 'vob',
   };
@@ -178,9 +221,11 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       if (transfer.statusNotifier.value != TaskStatus.complete) continue;
       try {
         final source = await transfer.file;
+        final sourceName = source.uri.pathSegments.last;
         if (!await source.exists() ||
             await source.length() == 0 ||
-            !_isVisibleVideoExtension(source.uri.pathSegments.last)) {
+            _isSegmentArtifact(sourceName) ||
+            !_isVisibleVideoExtension(sourceName)) {
           continue;
         }
         final sourcePath = source.absolute.path;
@@ -190,7 +235,6 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           continue;
         }
 
-        final sourceName = source.uri.pathSegments.last;
         final dot = sourceName.lastIndexOf('.');
         final stem = dot > 0 ? sourceName.substring(0, dot) : sourceName;
         final extension = dot > 0 ? sourceName.substring(dot) : '';
@@ -294,6 +338,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       final lowerName = name.toLowerCase();
       final extension = lowerName.contains('.') ? lowerName.split('.').last : '';
       if (!_visibleVideoExtensions.contains(extension) ||
+          _isSegmentArtifact(name) ||
           lowerName.endsWith('.part') ||
           lowerName.endsWith('.converting.mp4') ||
           lowerName.startsWith('.') ||
@@ -320,7 +365,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     // cannot keep the whole download manager spinning.
     final uniqueFiles = <String, File>{};
     for (final file in filtered) {
-      final key = file.uri.pathSegments.last.toLowerCase();
+      final key = file.absolute.path.toLowerCase();
       final previous = uniqueFiles[key];
       if (previous == null ||
           (await file.lastModified()).isAfter(await previous.lastModified())) {
@@ -344,7 +389,9 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         try {
           source = await transfer.file;
           if (!await source.exists() || await source.length() == 0) continue;
-          final extension = source.uri.pathSegments.last.split('.').last.toLowerCase();
+          final sourceName = source.uri.pathSegments.last;
+          if (_isSegmentArtifact(sourceName)) continue;
+          final extension = sourceName.split('.').last.toLowerCase();
           if (!_sourceExtensions.contains(extension)) continue;
           _attemptedTaskIds.add(taskId);
           if (!await _canPlay(source)) await _convertFile(source);
