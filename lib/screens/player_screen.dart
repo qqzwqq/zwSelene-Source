@@ -1749,7 +1749,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
 
   String _normalizeEpisodeTitle(String value) =>
-      value.toLowerCase().replaceAll(RegExp(r'[\\s第集话：:._()（）\\-]+'), '');
+      value.toLowerCase().replaceAll(RegExp(r'[\s第集话：:._()（）-]+'), '');
 
   List<String> _downloadCandidateUrls(int episodeIndex) {
     final detail = currentDetail;
@@ -1786,7 +1786,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _showDownloadEpisodesSheet() async {
-    if ((!Platform.isAndroid && !Platform.isWindows) ||
+    if ((!Platform.isAndroid && !Platform.isIOS && !Platform.isWindows && !Platform.isMacOS) ||
         currentDetail == null ||
         currentDetail!.episodes.isEmpty) {
       return;
