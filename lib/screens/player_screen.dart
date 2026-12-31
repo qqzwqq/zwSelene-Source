@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'dart:io' show File, Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:background_downloader/background_downloader.dart';
+import 'package:background_downloader/hls.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:gal/gal.dart';
 import '../widgets/video_player_surface.dart';
@@ -17,8 +19,6 @@ import '../models/search_result.dart';
 import '../models/douban_movie.dart';
 import '../models/play_record.dart';
 import '../services/page_cache_service.dart';
-import '../services/video_download_service.dart';
-import '../services/download_task_registry.dart';
 import '../widgets/switch_loading_overlay.dart';
 import '../widgets/dlna_player.dart';
 import '../widgets/dlna_device_dialog.dart';
@@ -1832,150 +1832,101 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     if (result == null || result.isEmpty || !mounted) return;
 
-    var completed = 0;
+    final downloader = FileDownloader();
+    var queued = 0;
     final failures = <String>[];
-    final progress = ValueNotifier<double>(0);
-    final status = ValueNotifier<String>('准备下载...');
-    var downloadDialogVisible = true;
-    Timer? minimizeDownloadTimer;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('正在下载'),
-        content: SizedBox(
-          width: 320,
-          child: ValueListenableBuilder<double>(
-            valueListenable: progress,
-            builder: (context, value, _) => ValueListenableBuilder<String>(
-              valueListenable: status,
-              builder: (context, message, __) => Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(message),
-                  const SizedBox(height: 14),
-                  LinearProgressIndicator(value: value <= 0 ? null : value.clamp(0.0, 1.0).toDouble()),
-                  const SizedBox(height: 8),
-                  Text(value <= 0
-                      ? '等待视频流数据（部分源不提供总时长，暂无法计算百分比）'
-                      : '${(value * 100).toStringAsFixed(1)}%'),
-                  Text('已完成 $completed / ${result.length} 集'),
-                ],
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              downloadDialogVisible = false;
-              minimizeDownloadTimer?.cancel();
-              Navigator.of(dialogContext).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('下载已转入后台，可继续观看视频')),
-              );
-            },
-            child: const Text('最小化，继续观看'),
-          ),
-        ],
-      ),
-    );
+
     for (final index in result) {
-      if (!mounted) break;
       final episodeLabel = '第 ${index + 1} 集';
-      final taskId = '${DateTime.now().microsecondsSinceEpoch}_$index';
-      DownloadTaskRegistry.start(
-        id: taskId,
-        title: videoTitle,
-        episode: episodeLabel,
-      );
-      progress.value = completed / result.length;
-      status.value = '$episodeLabel：正在连接视频源...';
+      final sourceUrl = episodes[index];
+      final sourceUri = Uri.tryParse(sourceUrl);
+      if (sourceUri == null ||
+          !sourceUri.hasAuthority ||
+          (sourceUri.scheme != 'http' && sourceUri.scheme != 'https')) {
+        failures.add('$episodeLabel：视频地址无效');
+        continue;
+      }
+
+      final downloadHeaders = <String, String>{
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Referer': sourceUri
+            .replace(path: '/', query: '', fragment: '')
+            .toString(),
+        'Origin': sourceUri.origin,
+      };
+
+      var downloadUrl = sourceUrl;
+      final proxy = await UserDataService.getM3u8ProxyUrl();
+      if (proxy.isNotEmpty &&
+          (sourceUri.path.toLowerCase().endsWith('.m3u8') ||
+              sourceUri.path.toLowerCase().endsWith('.mpd'))) {
+        downloadUrl = '$proxy${Uri.encodeComponent(sourceUrl)}';
+      }
+
+      final safeTitle = videoTitle
+          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+          .trim();
+      final filenameBase =
+          '${safeTitle.isEmpty ? 'Selene' : safeTitle}_${episodeLabel.replaceAll(' ', '')}';
+      final isHls = sourceUri.path.toLowerCase().endsWith('.m3u8');
+      final isDash = sourceUri.path.toLowerCase().endsWith('.mpd');
+
       try {
-        final sourceUrl = episodes[index];
-        final sourceUri = Uri.tryParse(sourceUrl);
-        final downloadHeaders = <String, String>{
-          'User-Agent':
-              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-          'Accept': '*/*',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          if (sourceUri != null && sourceUri.hasAuthority)
-            'Referer': sourceUri
-                .replace(path: '/', query: '', fragment: '')
-                .toString(),
-          if (sourceUri != null && sourceUri.hasAuthority)
-            'Origin': sourceUri.origin,
-        };
-        var url = sourceUrl;
-        final proxy = await UserDataService.getM3u8ProxyUrl();
-        if (proxy.isNotEmpty) {
-          url = '$proxy${Uri.encodeComponent(url)}';
-        }
-        final path = await VideoDownloadService.download(
-          url: url,
-          title: videoTitle,
-          episode: episodeLabel,
-          duration: Duration.zero,
-          headers: downloadHeaders,
-          onProgress: (value) {
-            progress.value = ((completed + value) / result.length).clamp(0.0, 1.0).toDouble();
-            DownloadTaskRegistry.update(
-              taskId,
-              progress: value,
-              status: value > 0 ? '正在下载并封装 MP4（${(value * 100).toStringAsFixed(1)}%）' : '正在下载并封装 MP4...',
-            );
-            if (value > 0) minimizeDownloadTimer?.cancel();
-          },
-          onStatus: (message) {
-            status.value = '$episodeLabel：$message';
-            DownloadTaskRegistry.update(taskId, status: message);
-            // 部分源不返回总时长，进度会一直为 0；短暂显示状态后自动收起弹窗，下载继续执行。
-            if (message.contains('正在下载并封装 MP4') &&
-                progress.value <= 0 &&
-                minimizeDownloadTimer == null) {
-              minimizeDownloadTimer = Timer(const Duration(seconds: 3), () {
-                if (!mounted || !downloadDialogVisible) return;
-                downloadDialogVisible = false;
-                Navigator.of(context, rootNavigator: true).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('视频时长暂不可用，下载将在后台继续，可继续观看')),
-                );
-              });
-            }
-          },
-        );
-        // 文件由下载服务保存在应用的 SeleneDownloads 目录，不依赖相册权限。
-        if (await File(path).exists() && await File(path).length() > 0) {
-          completed++;
-          progress.value = completed / result.length;
-          status.value = '$episodeLabel：已保存';
-          DownloadTaskRegistry.finish(taskId);
+        if (isHls) {
+          // HLS 由后台下载器负责拉取播放列表和分片，并拼接成单个 MP4。
+          // 加密/独立音轨等特殊 HLS 不支持 stitch 时会明确失败，不会生成损坏视频。
+          final task = HlsDownloadTask.create(
+            url: downloadUrl,
+            filename: '$filenameBase.mp4',
+            headers: downloadHeaders,
+            directory: 'SeleneDownloads',
+            baseDirectory: BaseDirectory.applicationDocuments,
+            displayName: '$videoTitle · $episodeLabel',
+            retries: 3,
+            allowPause: true,
+            priority: 0,
+            maxConcurrentSegments: 4,
+            outputMode: HlsOutputMode.stitchSegments,
+          );
+          await downloader.transfers.start(task);
         } else {
-          throw StateError('下载文件未成功保存');
+          final extension = isDash
+              ? '.mp4'
+              : (sourceUri.path.contains('.')
+                  ? '.${sourceUri.path.split('.').last.split('/').first}'
+                  : '.mp4');
+          final task = DownloadTask(
+            url: downloadUrl,
+            filename: '$filenameBase$extension',
+            headers: downloadHeaders,
+            directory: 'SeleneDownloads',
+            baseDirectory: BaseDirectory.applicationDocuments,
+            displayName: '$videoTitle · $episodeLabel',
+            retries: 3,
+            allowPause: true,
+            transferHints: {
+              TransferHint.userInitiated,
+              TransferHint.largeFile,
+            },
+            priority: 0,
+          );
+          await downloader.transfers.start(task);
         }
+        queued++;
       } catch (error) {
-        DownloadTaskRegistry.fail(taskId, '下载失败：$error');
         failures.add('$episodeLabel：$error');
-        completed++;
-        progress.value = completed / result.length;
       }
     }
-    minimizeDownloadTimer?.cancel();
-    if (mounted && downloadDialogVisible &&
-        Navigator.of(context, rootNavigator: true).canPop()) {
-      Navigator.of(context, rootNavigator: true).pop();
-      downloadDialogVisible = false;
-    }
-    progress.dispose();
-    status.dispose();
+
     if (!mounted) return;
-    final succeeded = result.length - failures.length;
     final message = failures.isEmpty
-        ? '已完成 $succeeded 集下载，可在「下载管理」中播放'
-        : '完成 $succeeded 集，失败 ${failures.length} 集：${failures.take(2).join('；')}';
+        ? '已将 $queued 集加入后台下载队列，可离开播放页面；进度和控制请到「下载管理 - 后台下载」查看'
+        : '已加入后台下载 $queued 集，另有 ${failures.length} 集未能加入：${failures.take(2).join('；')}';
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
+      SnackBar(content: Text(message), duration: const Duration(seconds: 7)),
     );
   }
 
