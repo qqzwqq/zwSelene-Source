@@ -127,7 +127,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   // Keep formats that MediaKit can decode. Playlist manifests are excluded;
   // transport-stream files are allowed and verified by the in-app decoder.
   static const Set<String> _visibleVideoExtensions = {
-    'mp4', 'mkv', 'webm', 'mov', 'avi', 'flv', 'ts', 'mts', 'm2ts',
+    'mp4', 'm3u8', 'mkv', 'webm', 'mov', 'avi', 'flv', 'ts', 'mts', 'm2ts',
     'mpg', 'mpeg', 'm2v', 'm4v', 'wmv', 'asf', '3gp', '3g2',
     'ogv', 'vob',
   };
@@ -159,22 +159,49 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           continue;
         }
 
-        var destination = File('${directory.path}/${source.uri.pathSegments.last}');
-        if (await destination.exists()) {
-          if (await destination.length() == await source.length()) continue;
-          final name = source.uri.pathSegments.last;
-          final dot = name.lastIndexOf('.');
-          final stem = dot > 0 ? name.substring(0, dot) : name;
-          final extension = dot > 0 ? name.substring(dot) : '';
-          destination = File(
-            '${directory.path}/${stem}_background_${transfer.task.taskId.hashCode.abs()}$extension',
-          );
-          if (await destination.exists() &&
-              await destination.length() == await source.length()) {
-            continue;
+        final sourceName = source.uri.pathSegments.last;
+        final dot = sourceName.lastIndexOf('.');
+        final stem = dot > 0 ? sourceName.substring(0, dot) : sourceName;
+        final extension = dot > 0 ? sourceName.substring(dot) : '';
+        final isHlsPlaylist = extension.toLowerCase() == '.m3u8';
+
+        if (isHlsPlaylist) {
+          // HLS playlists reference sibling segment files. Import the whole
+          // task folder so relative segment URLs continue to resolve locally.
+          final folderName =
+              '${stem}_background_${transfer.task.taskId.hashCode.abs()}';
+          final destinationDirectory = Directory('${directory.path}/$folderName');
+          if (!await destinationDirectory.exists()) {
+            await destinationDirectory.create(recursive: true);
+            await for (final entity in source.parent.list(
+              recursive: true,
+              followLinks: false,
+            )) {
+              final relativePath = entity.path.substring(source.parent.path.length + 1);
+              final targetPath = '${destinationDirectory.path}/$relativePath';
+              if (entity is Directory) {
+                await Directory(targetPath).create(recursive: true);
+              } else if (entity is File) {
+                final target = File(targetPath);
+                await target.parent.create(recursive: true);
+                if (!await target.exists()) await entity.copy(target.path);
+              }
+            }
           }
+        } else {
+          var destination = File('${directory.path}/$sourceName');
+          if (await destination.exists()) {
+            if (await destination.length() == await source.length()) continue;
+            destination = File(
+              '${directory.path}/${stem}_background_${transfer.task.taskId.hashCode.abs()}$extension',
+            );
+            if (await destination.exists() &&
+                await destination.length() == await source.length()) {
+              continue;
+            }
+          }
+          await source.copy(destination.path);
         }
-        await source.copy(destination.path);
       } catch (error) {
         debugPrint('导入后台下载文件失败: $error');
       }
