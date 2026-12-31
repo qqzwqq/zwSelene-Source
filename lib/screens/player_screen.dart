@@ -1974,7 +1974,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       size: 28,
                     ),
                   ),
-                  if (Platform.isAndroid || Platform.isWindows) ...[
+                  if (Platform.isAndroid || Platform.isIOS || Platform.isWindows || Platform.isMacOS) ...[
                     const SizedBox(width: 18),
                     GestureDetector(
                       onTap: _showDownloadEpisodesSheet,
@@ -4143,7 +4143,7 @@ class _HoverButtonState extends State<_HoverButton> {
                       size: 28,
                     ),
                   ),
-                  if (Platform.isAndroid || Platform.isWindows) ...[
+                  if (Platform.isAndroid || Platform.isIOS || Platform.isWindows || Platform.isMacOS) ...[
                     const SizedBox(width: 18),
                     GestureDetector(
                       onTap: _showDownloadEpisodesSheet,
