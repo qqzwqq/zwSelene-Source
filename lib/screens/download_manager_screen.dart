@@ -224,7 +224,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         final manifest = await file.openRead(0, 256 * 1024)
             .transform(const Utf8Decoder(allowMalformed: true))
             .join();
-        final lines = manifest.split(RegExp(r'\\r?\\n'))
+        final lines = manifest.split(RegExp(r'\r?\n'))
             .map((line) => line.trim())
             .where((line) => line.isNotEmpty)
             .toList();
