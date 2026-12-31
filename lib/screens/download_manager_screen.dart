@@ -53,7 +53,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   bool _isSegmentArtifact(String name) {
     final lower = name.toLowerCase();
-    return RegExp(r'(?:^|[_-])seg(?:ment)?[_-]?\\d+').hasMatch(lower) ||
+    return RegExp(r'(?:^|[_-])seg(?:ment)?[_-]?\d+').hasMatch(lower) ||
         lower.endsWith('.tsj') || lower.endsWith('.m4s') ||
         lower.endsWith('.aac') || lower.endsWith('.key');
   }
