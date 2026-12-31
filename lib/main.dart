@@ -16,14 +16,18 @@ import 'package:bitsdojo_window/bitsdojo_window.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:background_downloader/hls.dart';
 import 'package:background_downloader/dash.dart';
+import 'services/download_source_failover.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // 初始化跨平台后台下载器，启用持久化任务数据库。
-  await FileDownloader().start(autoCleanDatabase: true);
+  FileDownloader().registerCallbacks(
+    taskStatusCallback: DownloadSourceFailover.onTaskStatus,
+  );
   await registerHlsLogicalTaskHandler();
   await registerDashLogicalTaskHandler();
+  await FileDownloader().start(autoCleanDatabase: true);
   FileDownloader().configureNotification(
     running: const TaskNotification('Selene 正在下载', '{filename}'),
     complete: const TaskNotification('Selene 下载完成', '{filename}'),
