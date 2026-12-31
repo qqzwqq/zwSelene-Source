@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:background_downloader/background_downloader.dart';
 
-import '../services/download_task_registry.dart';
-
 class BackgroundDownloadScreen extends StatefulWidget {
   const BackgroundDownloadScreen({super.key});
 
@@ -151,90 +149,43 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
         icon: const Icon(Icons.add),
         label: const Text('添加下载'),
       ),
-      body: ValueListenableBuilder<List<DownloadTaskInfo>>(
-        valueListenable: DownloadTaskRegistry.tasks,
-        builder: (context, playerTasks, _) =>
-            ValueListenableBuilder<List<Transfer>>(
-          valueListenable: transfers.notifier,
-          builder: (context, transfersList, _) {
-            if (playerTasks.isEmpty && transfersList.isEmpty) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.cloud_download_outlined,
-                          size: 56,
-                          color: Theme.of(context).colorScheme.primary),
-                      const SizedBox(height: 12),
-                      const Text('暂无后台下载任务'),
-                      const SizedBox(height: 6),
-                      const Text(
-                        '播放页面选择下载后会自动加入此队列；也可以手动添加 HTTP/HTTPS 视频直链。',
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
+      body: ValueListenableBuilder<List<Transfer>>(
+        valueListenable: transfers.notifier,
+        builder: (context, transfersList, _) {
+          if (transfersList.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cloud_download_outlined,
+                        size: 56,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(height: 12),
+                    const Text('暂无下载任务'),
+                    const SizedBox(height: 6),
+                    const Text(
+                      '此处仅管理下载任务。播放页面发起的下载会自动加入队列；也可以手动添加 HTTP/HTTPS 视频直链。',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                 ),
-              );
-            }
-
-            return ListView(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-              children: [
-                if (playerTasks.isNotEmpty) ...[
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(4, 4, 4, 8),
-                    child: Text(
-                      '旧版播放器下载任务',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  ...playerTasks.map((task) => Card(
-                        child: ListTile(
-                          leading: const Icon(Icons.movie_outlined),
-                          title: Text(
-                            '${task.title} · ${task.episode}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const SizedBox(height: 6),
-                              Text(task.status),
-                              const SizedBox(height: 6),
-                              LinearProgressIndicator(
-                                value: task.progress > 0
-                                    ? task.progress.clamp(0.0, 1.0)
-                                    : null,
-                              ),
-                            ],
-                          ),
-                        ),
-                      )),
-                ],
-                if (transfersList.isNotEmpty) ...[
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(4, 12, 4, 8),
-                    child: Text(
-                      '后台下载队列（播放页面下载会自动加入）',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  ...transfersList.map((transfer) => Card(
-                        child: TransferListTile(
-                          transfer: transfer,
-                          showSpeed: true,
-                          showPercentage: true,
-                        ),
-                      )),
-                ],
-              ],
+              ),
             );
-          },
-        ),
+          }
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+            children: transfersList.map((transfer) => Card(
+              child: TransferListTile(
+                transfer: transfer,
+                showSpeed: true,
+                showPercentage: true,
+              ),
+            )).toList(),
+          );
+        },
       ),
     );
   }
