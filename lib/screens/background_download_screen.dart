@@ -273,7 +273,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                     LinearProgressIndicator(
                       value: status == TaskStatus.complete
                           ? 1
-                          : (progress.isFinite ? progress.clamp(0.0, 1.0) : 0),
+                          : (progress.isFinite ? progress.clamp(0.0, 1.0).toDouble() : 0.0),
                     ),
                     const SizedBox(height: 6),
                     Row(
