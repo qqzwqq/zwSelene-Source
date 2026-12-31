@@ -185,7 +185,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   Future<bool> _isPlayableVideo(File file, String extension) async {
     final stat = await file.stat();
-    final cacheKey = '${file.path}|\${stat.size}|\${stat.modified.millisecondsSinceEpoch}';
+    final cacheKey = '${file.path}|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
     final cached = _playabilityCache[cacheKey];
     if (cached != null) return cached;
 
