@@ -73,16 +73,24 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     if (mounted && !_loading) setState(() => _error = null);
     try {
       final completedPaths = <String>{};
+      final activeFilenames = <String>{};
       final transfers = FileDownloader().transfers.notifier.value;
       for (final transfer in transfers) {
-        if (transfer.statusNotifier.value != TaskStatus.complete) continue;
-        try {
-          final file = await transfer.file;
-          if (await file.exists() && await file.length() > 0) {
-            completedPaths.add(file.absolute.path);
+        final status = transfer.statusNotifier.value;
+        if (status == TaskStatus.complete) {
+          try {
+            final file = await transfer.file;
+            if (await file.exists() && await file.length() > 0) {
+              completedPaths.add(file.absolute.path);
+            }
+          } catch (_) {
+            // A completed task may have been cleaned up by the downloader.
           }
-        } catch (_) {
-          // A completed task may have been cleaned up by the downloader.
+        } else if (status == TaskStatus.running ||
+            status == TaskStatus.enqueued ||
+            status == TaskStatus.paused ||
+            status == TaskStatus.waitingToRetry) {
+          activeFilenames.add(transfer.task.filename.toLowerCase());
         }
       }
 
@@ -93,9 +101,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           if (entity is! File || entity.path.endsWith('.part')) continue;
           final extension = entity.uri.pathSegments.last.split('.').last.toLowerCase();
           final isLegacyMp4 = extension == 'mp4';
+          final isActive = activeFilenames.contains(entity.uri.pathSegments.last.toLowerCase());
           final isCompletedSource = completedPaths.contains(entity.absolute.path) &&
               _sourceExtensions.contains(extension);
-          if (!isLegacyMp4 && !isCompletedSource) continue;
+          if (isActive || (!isLegacyMp4 && !isCompletedSource)) continue;
           final length = await entity.length();
           if (length > 0) entries.add(entity);
         }
