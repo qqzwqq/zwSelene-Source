@@ -1916,7 +1916,24 @@ class _PlayerScreenState extends State<PlayerScreen>
           final lastSegment = sourceUri.pathSegments.isEmpty
               ? ''
               : sourceUri.pathSegments.last;
-          final match = RegExp(r'\.([a-zA-Z0-9]{2,5})
+          final match = RegExp(r'\.([a-zA-Z0-9]{2,5})$').firstMatch(lastSegment);
+          final extension = match?.group(1)?.toLowerCase() ?? 'bin';
+          final task = DownloadTask(
+            url: downloadUrl,
+            filename: '$filenameBase.$extension',
+            headers: downloadHeaders,
+            directory: taskFolder,
+            baseDirectory: BaseDirectory.applicationDocuments,
+            displayName: '$videoTitle · $episodeLabel',
+            retries: 3,
+            allowPause: true,
+          );
+          await downloader.transfers.start(task);
+        }
+        queued++;
+      } catch (error) {
+        failures.add('$episodeLabel: $error');
+      }
     }
 
     if (!mounted) return;
