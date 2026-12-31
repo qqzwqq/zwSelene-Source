@@ -15,6 +15,7 @@ import '../services/api_service.dart';
 import '../services/m3u8_service.dart';
 import '../services/douban_service.dart';
 import '../services/user_data_service.dart';
+import '../services/download_source_failover.dart';
 import '../services/search_service.dart';
 import '../models/search_result.dart';
 import '../models/douban_movie.dart';
@@ -1746,6 +1747,44 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+
+  String _normalizeEpisodeTitle(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\\s第集话：:._()（）\\-]+'), '');
+
+  List<String> _downloadCandidateUrls(int episodeIndex) {
+    final detail = currentDetail;
+    if (detail == null || episodeIndex >= detail.episodes.length) return const [];
+    final candidates = <String>[detail.episodes[episodeIndex]];
+    final targetTitle = episodeIndex < detail.episodesTitles.length
+        ? _normalizeEpisodeTitle(detail.episodesTitles[episodeIndex])
+        : '';
+    for (final source in allSources) {
+      if (source.source == detail.source && source.id == detail.id) continue;
+      var matchedIndex = -1;
+      if (targetTitle.isNotEmpty) {
+        for (var i = 0; i < source.episodes.length; i++) {
+          if (i < source.episodesTitles.length &&
+              _normalizeEpisodeTitle(source.episodesTitles[i]) == targetTitle) {
+            matchedIndex = i;
+            break;
+          }
+        }
+      }
+      // Only use positional matching when episode counts agree; otherwise
+      // guessing could silently download a different episode.
+      if (matchedIndex < 0 &&
+          source.episodes.length == detail.episodes.length &&
+          (targetTitle.isEmpty || source.episodesTitles.isEmpty)) {
+        matchedIndex = episodeIndex;
+      }
+      if (matchedIndex >= 0 && matchedIndex < source.episodes.length) {
+        final url = source.episodes[matchedIndex].trim();
+        if (url.isNotEmpty && !candidates.contains(url)) candidates.add(url);
+      }
+    }
+    return candidates.take(9).toList();
+  }
+
   Future<void> _showDownloadEpisodesSheet() async {
     if ((!Platform.isAndroid && !Platform.isWindows) ||
         currentDetail == null ||
@@ -1839,33 +1878,42 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     for (final index in result) {
       final episodeLabel = '第 ${index + 1} 集';
-      final sourceUrl = episodes[index];
-      final sourceUri = Uri.tryParse(sourceUrl);
-      if (sourceUri == null ||
-          !sourceUri.hasAuthority ||
-          (sourceUri.scheme != 'http' && sourceUri.scheme != 'https')) {
-        failures.add('$episodeLabel：视频地址无效');
+      final rawCandidates = _downloadCandidateUrls(index);
+      final proxy = await UserDataService.getM3u8ProxyUrl();
+      final candidateUrls = <String>[];
+      for (final rawUrl in rawCandidates) {
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null || !uri.hasAuthority ||
+            (uri.scheme != 'http' && uri.scheme != 'https')) continue;
+        final isManifest = uri.path.toLowerCase().endsWith('.m3u8') ||
+            uri.path.toLowerCase().endsWith('.mpd');
+        final effectiveUrl = proxy.isNotEmpty && isManifest
+            ? '$proxy${Uri.encodeComponent(rawUrl)}'
+            : rawUrl;
+        if (!candidateUrls.contains(effectiveUrl)) candidateUrls.add(effectiveUrl);
+      }
+      if (candidateUrls.isEmpty) {
+        failures.add('$episodeLabel：没有有效的视频地址');
         continue;
       }
-
-      final downloadHeaders = <String, String>{
-        'User-Agent':
-            'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-        'Accept': '*/*',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        'Referer': sourceUri
-            .replace(path: '/', query: '', fragment: '')
-            .toString(),
-        'Origin': sourceUri.origin,
-      };
-
-      var downloadUrl = sourceUrl;
-      final proxy = await UserDataService.getM3u8ProxyUrl();
-      if (proxy.isNotEmpty &&
-          (sourceUri.path.toLowerCase().endsWith('.m3u8') ||
-              sourceUri.path.toLowerCase().endsWith('.mpd'))) {
-        downloadUrl = '$proxy${Uri.encodeComponent(sourceUrl)}';
+      var selectedCandidate = -1;
+      for (var i = 0; i < candidateUrls.length; i++) {
+        if (await DownloadSourceFailover.isSourceValid(candidateUrls[i])) {
+          selectedCandidate = i;
+          break;
+        }
       }
+      if (selectedCandidate < 0) {
+        failures.add('$episodeLabel：所有候选源检测均未通过');
+        continue;
+      }
+      final downloadUrl = candidateUrls[selectedCandidate];
+      final sourceUri = Uri.parse(downloadUrl);
+      final downloadHeaders = DownloadSourceFailover.headersFor(downloadUrl);
+      final failoverMetadata = DownloadSourceFailover.metadataFor(
+        candidateUrls,
+        nextIndex: selectedCandidate + 1,
+      );
 
       final safeTitle = videoTitle
           .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
@@ -1892,8 +1940,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             maxConcurrentSegments: 4,
             subTaskRetries: 3,
             outputMode: HlsOutputMode.localPlaylist,
-          );
-          await downloader.transfers.start(task);
+          ).copyWith(metaData: failoverMetadata);
+          await downloader.enqueue(task);
         } else if (isDash) {
           // DASH 必须由 LogicalTask 下载 manifest 和全部分片，不能只保存一个 .mpd 清单。
           final task = DashDownloadTask.create(
@@ -1910,8 +1958,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             subTaskRetries: 3,
             trackSelection: DashTrackSelection.videoAndAudio,
             outputMode: DashOutputMode.localManifest,
-          );
-          await downloader.transfers.start(task);
+          ).copyWith(metaData: failoverMetadata);
+          await downloader.enqueue(task);
         } else {
           final lastSegment = sourceUri.pathSegments.isEmpty
               ? ''
@@ -1927,8 +1975,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             displayName: '$videoTitle · $episodeLabel',
             retries: 3,
             allowPause: true,
+            metaData: failoverMetadata,
           );
-          await downloader.transfers.start(task);
+          await downloader.enqueue(task);
         }
         queued++;
       } catch (error) {
