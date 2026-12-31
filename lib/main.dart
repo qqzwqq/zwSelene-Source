@@ -13,9 +13,19 @@ import 'dart:io' show Platform;
 import 'package:macos_window_utils/macos_window_utils.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
+import 'package:background_downloader/background_downloader.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // 初始化跨平台后台下载器，启用持久化任务数据库。
+  await FileDownloader().start(autoCleanDatabase: true);
+  FileDownloader().configureNotification(
+    running: const TaskNotification('Selene 正在下载', '{filename}'),
+    complete: const TaskNotification('Selene 下载完成', '{filename}'),
+    error: const TaskNotification('Selene 下载失败', '{filename}'),
+    progressBar: true,
+  );
 
   // 初始化 media_kit (用于 PC 端播放器)
   MediaKit.ensureInitialized();
