@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:background_downloader/hls.dart';
+import 'package:background_downloader/dash.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:gal/gal.dart';
 import '../widgets/video_player_surface.dart';
