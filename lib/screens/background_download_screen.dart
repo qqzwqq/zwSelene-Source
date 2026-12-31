@@ -5,13 +5,41 @@ class BackgroundDownloadScreen extends StatefulWidget {
   const BackgroundDownloadScreen({super.key});
 
   @override
-  State<BackgroundDownloadScreen> createState() => _BackgroundDownloadScreenState();
+  State<BackgroundDownloadScreen> createState() =>
+      _BackgroundDownloadScreenState();
 }
 
 class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
   final _urlController = TextEditingController();
   final _nameController = TextEditingController();
   bool _starting = false;
+  bool _restoring = true;
+  String? _restoreError;
+
+  Transfers get _transfers => FileDownloader().transfers;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreTransfers();
+  }
+
+  Future<void> _restoreTransfers() async {
+    if (mounted) {
+      setState(() {
+        _restoring = true;
+        _restoreError = null;
+      });
+    }
+    try {
+      await _transfers.rehydrateFromDatabase();
+    } catch (error, stackTrace) {
+      debugPrint('恢复后台下载任务失败: $error\n$stackTrace');
+      if (mounted) setState(() => _restoreError = error.toString());
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -62,7 +90,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
         transferHints: {TransferHint.largeFile},
         retries: 3,
       );
-      await FileDownloader().transfers.start(task);
+      await _transfers.start(task);
       _urlController.clear();
       _nameController.clear();
       if (mounted) {
@@ -130,13 +158,163 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
     );
   }
 
+  String _statusLabel(TaskStatus status) {
+    switch (status) {
+      case TaskStatus.enqueued:
+        return '等待下载';
+      case TaskStatus.running:
+        return '正在下载';
+      case TaskStatus.complete:
+        return '下载完成';
+      case TaskStatus.failed:
+        return '下载失败';
+      case TaskStatus.canceled:
+        return '已取消';
+      case TaskStatus.notFound:
+        return '资源不存在';
+      case TaskStatus.paused:
+        return '已暂停';
+      case TaskStatus.waitingToRetry:
+        return '等待重试';
+      default:
+        return status.name;
+    }
+  }
+
+  Widget _buildTransferCard(Transfer transfer) {
+    final task = transfer.task;
+    final title = task.displayName.isNotEmpty ? task.displayName : task.filename;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: ValueListenableBuilder<TaskStatus>(
+          valueListenable: transfer.statusNotifier,
+          builder: (context, status, _) {
+            return ValueListenableBuilder<double>(
+              valueListenable: transfer.progressNotifier,
+              builder: (context, progress, __) {
+                final isRunning = status == TaskStatus.running;
+                final isPaused = status == TaskStatus.paused;
+                final isFinal = status == TaskStatus.complete ||
+                    status == TaskStatus.failed ||
+                    status == TaskStatus.canceled ||
+                    status == TaskStatus.notFound;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          status == TaskStatus.complete
+                              ? Icons.check_circle_outline
+                              : status == TaskStatus.failed ||
+                                      status == TaskStatus.notFound
+                                  ? Icons.error_outline
+                                  : Icons.downloading,
+                          color: status == TaskStatus.complete
+                              ? Colors.green
+                              : Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                        ),
+                        PopupMenuButton<String>(
+                          tooltip: '任务操作',
+                          onSelected: (value) async {
+                            try {
+                              if (value == 'pause') await transfer.pause();
+                              if (value == 'resume') await transfer.resume();
+                              if (value == 'cancel') await transfer.cancel();
+                              if (value == 'remove') {
+                                _transfers.remove(transfer.taskId);
+                              }
+                            } catch (error) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('操作失败：$error')),
+                                );
+                              }
+                            }
+                          },
+                          itemBuilder: (context) => [
+                            if (isRunning)
+                              const PopupMenuItem(
+                                value: 'pause',
+                                child: Text('暂停'),
+                              ),
+                            if (isPaused ||
+                                status == TaskStatus.failed ||
+                                status == TaskStatus.canceled)
+                              const PopupMenuItem(
+                                value: 'resume',
+                                child: Text('继续/重试'),
+                              ),
+                            if (!isFinal)
+                              const PopupMenuItem(
+                                value: 'cancel',
+                                child: Text('取消任务'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'remove',
+                              child: Text('从列表移除'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: status == TaskStatus.complete
+                          ? 1
+                          : (progress.isFinite ? progress.clamp(0.0, 1.0) : 0),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(child: Text(_statusLabel(status))),
+                        Text('${(progress.clamp(0.0, 1.0) * 100).toStringAsFixed(0)}%'),
+                      ],
+                    ),
+                    if (transfer.exception != null &&
+                        (status == TaskStatus.failed ||
+                            status == TaskStatus.notFound)) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        transfer.exception.toString(),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final transfers = FileDownloader().transfers;
     return Scaffold(
       appBar: AppBar(
         title: const Text('后台下载'),
         actions: [
+          IconButton(
+            tooltip: '刷新任务',
+            onPressed: _restoreTransfers,
+            icon: const Icon(Icons.refresh),
+          ),
           IconButton(
             tooltip: '添加下载',
             onPressed: _starting ? null : _showAddDialog,
@@ -149,43 +327,58 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
         icon: const Icon(Icons.add),
         label: const Text('添加下载'),
       ),
-      body: ValueListenableBuilder<List<Transfer>>(
-        valueListenable: transfers.notifier,
-        builder: (context, transfersList, _) {
-          if (transfersList.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.cloud_download_outlined,
-                        size: 56,
-                        color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(height: 12),
-                    const Text('暂无下载任务'),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '此处仅管理下载任务。播放页面发起的下载会自动加入队列；也可以手动添加 HTTP/HTTPS 视频直链。',
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+      body: Column(
+        children: [
+          if (_restoreError != null)
+            MaterialBanner(
+              content: Text('恢复任务列表失败：$_restoreError'),
+              actions: [
+                TextButton(
+                  onPressed: _restoreTransfers,
+                  child: const Text('重试'),
                 ),
-              ),
-            );
-          }
-
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-            children: transfersList.map((transfer) => Card(
-              child: TransferListTile(
-                transfer: transfer,
-                showSpeed: true,
-                showPercentage: true,
-              ),
-            )).toList(),
-          );
-        },
+              ],
+            ),
+          Expanded(
+            child: _restoring
+                ? const Center(child: CircularProgressIndicator())
+                : ValueListenableBuilder<List<Transfer>>(
+                    valueListenable: _transfers.notifier,
+                    builder: (context, transfersList, _) {
+                      if (transfersList.isEmpty) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(28),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.cloud_download_outlined,
+                                  size: 56,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                                const SizedBox(height: 12),
+                                const Text('暂无下载任务'),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  '播放页面发起的下载会显示在这里。也可以手动添加 HTTP/HTTPS 视频直链。',
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      return ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+                        itemCount: transfersList.length,
+                        itemBuilder: (context, index) =>
+                            _buildTransferCard(transfersList[index]),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

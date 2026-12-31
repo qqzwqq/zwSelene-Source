@@ -1941,7 +1941,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             subTaskRetries: 3,
             outputMode: HlsOutputMode.localPlaylist,
           ).copyWith(metaData: failoverMetadata);
-          await downloader.enqueue(task);
+          await downloader.transfers.start(task);
         } else if (isDash) {
           // DASH 必须由 LogicalTask 下载 manifest 和全部分片，不能只保存一个 .mpd 清单。
           final task = DashDownloadTask.create(
@@ -1959,7 +1959,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             trackSelection: DashTrackSelection.videoAndAudio,
             outputMode: DashOutputMode.localManifest,
           ).copyWith(metaData: failoverMetadata);
-          await downloader.enqueue(task);
+          await downloader.transfers.start(task);
         } else {
           final lastSegment = sourceUri.pathSegments.isEmpty
               ? ''
@@ -1977,7 +1977,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             allowPause: true,
             metaData: failoverMetadata,
           );
-          await downloader.enqueue(task);
+          await downloader.transfers.start(task);
         }
         queued++;
       } catch (error) {
