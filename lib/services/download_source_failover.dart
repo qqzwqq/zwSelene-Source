@@ -39,18 +39,15 @@ class DownloadSourceFailover {
         const Duration(seconds: 9),
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        await response.stream.drain<void>();
         return false;
       }
       final contentType = response.headers['content-type']?.toLowerCase() ?? '';
-      if (contentType.contains('text/html')) {
-        await response.stream.drain<void>();
-        return false;
-      }
+      if (contentType.contains('text/html')) return false;
       final iterator = StreamIterator<List<int>>(response.stream);
       final bytes = <int>[];
       try {
-        while (bytes.length < 16384 && await iterator.moveNext()) {
+        while (bytes.length < 16384 &&
+            await iterator.moveNext().timeout(const Duration(seconds: 4))) {
           bytes.addAll(iterator.current);
         }
       } finally {
