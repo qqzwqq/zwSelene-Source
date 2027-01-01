@@ -35,6 +35,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   final Set<String> _selected = <String>{};
   int _validationGeneration = 0;
   bool _processing = false;
+  bool _exporting = false;
   bool _postProcessingInProgress = false;
   bool _scanInProgress = false;
   bool _scanRequested = false;
@@ -604,6 +605,35 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     }
   }
 
+  Future<void> _exportVideo(_DownloadEntry entry) async {
+    if (_exporting || _processing) return;
+    setState(() => _exporting = true);
+    Directory? staging;
+    try {
+      if (!await entry.file.exists() || await entry.file.length() == 0) {
+        throw StateError('视频文件不存在或为空');
+      }
+      final cache = await getTemporaryDirectory();
+      final temp = await cache.createTemp('selene_export_');
+      staging = temp;
+      final copy = await entry.file.copy('${temp.path}/${entry.name}');
+      final destination = await FileDownloader().moveFileToSharedStorage(
+        copy.path, SharedStorage.downloads, directory: 'Selene',
+      );
+      if (destination == null) throw StateError('无法写入公共下载目录');
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出成功：$destination')),
+      );
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$error')),
+      );
+    } finally {
+      try { await staging?.delete(recursive: true); } catch (_) {}
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   Future<void> _delete(_DownloadEntry entry) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -743,6 +773,14 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
                                               : const Icon(Icons.sync),
                                           onPressed: _processing || isConverting ? null : () => _retryConversion(entry),
+                                        ),
+                                      if (Platform.isAndroid && !const {'m3u8', 'mpd'}.contains(entry.extension))
+                                        IconButton(
+                                          tooltip: '导出视频',
+                                          icon: _exporting
+                                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                              : const Icon(Icons.file_download_outlined),
+                                          onPressed: _exporting || _processing ? null : () => _exportVideo(entry),
                                         ),
                                       IconButton(
                                           tooltip: '播放',
