@@ -31,6 +31,9 @@ class _DownloadEntry {
 class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   List<_DownloadEntry> _files = [];
   bool _loading = true;
+  bool _selecting = false;
+  final Set<String> _selected = <String>{};
+  int _validationGeneration = 0;
   bool _processing = false;
   bool _postProcessingInProgress = false;
   bool _scanInProgress = false;
@@ -158,6 +161,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Future<void> _validateVisibleFiles(List<File> candidates) async {
+    final generation = ++_validationGeneration;
     final playable = <File>[];
     for (var start = 0; start < candidates.length; start += 4) {
       final batch = candidates.skip(start).take(4).toList();
@@ -288,7 +292,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     final cacheKey =
         '${file.path}|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
     final cached = _playabilityCache[cacheKey];
-    if (cached != null) return cached;
+    if (cached == true && extension != 'm3u8') return true;
 
     bool playable;
     if (extension == 'm3u8') {
@@ -296,7 +300,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       // transport-stream segment separately (that made large downloads hang).
       playable = false;
       try {
-        final manifest = await file.openRead(0, 256 * 1024)
+        final manifest = await file.openRead(0, stat.size < 256 * 1024 ? stat.size : 256 * 1024)
             .transform(const Utf8Decoder(allowMalformed: true))
             .join();
         final lines = manifest.split(RegExp(r'\r?\n'))
@@ -310,8 +314,15 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           orElse: () => '',
         );
         if (hasHeader && hasMedia && segment.isNotEmpty) {
-          final segmentPath = Uri.parse(segment).path;
-          playable = await File('${file.parent.path}/$segmentPath').exists();
+          final refs = lines.where((line) => !line.startsWith('#'));
+          playable = lines.contains('#EXT-X-ENDLIST');
+          for (final ref in refs) {
+            final uri = file.absolute.uri.resolve(ref);
+            if (uri.scheme != 'file' || !await File.fromUri(uri).exists() || await File.fromUri(uri).length() == 0) {
+              playable = false;
+              break;
+            }
+          }
         }
       } catch (_) {
         playable = false;
@@ -394,7 +405,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           final extension = sourceName.split('.').last.toLowerCase();
           if (!_sourceExtensions.contains(extension)) continue;
           _attemptedTaskIds.add(taskId);
-          if (!await _canPlay(source)) await _convertFile(source);
+          if (!await _isPlayableVideo(source, extension)) await _convertFile(source);
         } catch (error) {
           if (source != null) _conversionErrors[source.path] = error.toString();
         }
@@ -485,19 +496,6 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       }
       await temporary.rename(output.path);
 
-      // Delete the downloaded source and HLS/DASH sidecar segments only after
-      // the MP4 has been verified and atomically moved into place.
-      if (source.path != output.path && await source.exists()) {
-        await source.delete();
-      }
-      if (source.parent.path.contains('/source_') ||
-          source.parent.path.contains('\\source_')) {
-        if (await source.parent.exists()) {
-          await for (final item in source.parent.list()) {
-            if (item is File && item.path != output.path) await item.delete();
-          }
-        }
-      }
       _conversionErrors.remove(source.path);
     } catch (error) {
       if (await temporary.exists()) await temporary.delete();
@@ -631,13 +629,37 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     }
   }
 
+  Future<void> _deleteSelected() async {
+    final entries = _files.where((e) => _selected.contains(e.file.path)).toList();
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('批量删除'), content: Text('确定删除 ${entries.length} 个视频文件？'),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('删除'))],
+    ));
+    if (confirmed != true || !mounted) return;
+    var failed = 0;
+    ++_validationGeneration;
+    for (final entry in entries) {
+      try { if (await entry.file.exists()) await entry.file.delete(); } catch (_) { failed++; }
+    }
+    if (!mounted) return;
+    setState(() { _selected.clear(); _selecting = false; });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('删除成功 ${entries.length - failed} 项，失败 $failed 项')));
+    await _loadFiles();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('下载管理'),
+        title: Text(_selecting ? '已选择 ${_selected.length} 项' : '下载管理'),
         actions: [
+          if (_selecting) ...[
+            IconButton(tooltip: '全选/取消全选', icon: const Icon(Icons.select_all), onPressed: () => setState(() { if (_selected.length == _files.length) { _selected.clear(); } else { _selected.addAll(_files.map((e) => e.file.path)); } })),
+            IconButton(tooltip: '批量删除', icon: const Icon(Icons.delete_sweep), onPressed: _selected.isEmpty || _processing ? null : _deleteSelected),
+            IconButton(tooltip: '退出多选', icon: const Icon(Icons.close), onPressed: () => setState(() { _selecting = false; _selected.clear(); })),
+          ] else
+            IconButton(tooltip: '批量删除', icon: const Icon(Icons.checklist), onPressed: () => setState(() => _selecting = true)),
           IconButton(
             tooltip: '后台下载任务',
             icon: const Icon(Icons.cloud_download_outlined),
@@ -702,7 +724,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                 final isConverting = _convertingPath == entry.file.path;
                                 final conversionError = _conversionErrors[entry.file.path];
                                 return ListTile(
-                                  leading: CircleAvatar(
+                                  leading: _selecting ? Checkbox(value: _selected.contains(entry.file.path), onChanged: (value) => setState(() { if (value == true) { _selected.add(entry.file.path); } else { _selected.remove(entry.file.path); } })) : CircleAvatar(
                                     child: Icon(entry.isMp4 ? Icons.movie : Icons.video_file_outlined),
                                   ),
                                   title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -710,8 +732,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                                     '${_formatSize(size)} · ${modified.toLocal()}'
                                     '${entry.isMp4 ? ' · MP4 已完成' : conversionError != null ? ' · 转换失败' : ' · 原始格式'}',
                                   ),
-                                  onTap: () => _play(entry),
-                                  trailing: Row(
+                                  onTap: () { if (_selecting) { setState(() { if (!_selected.remove(entry.file.path)) _selected.add(entry.file.path); }); } else { _play(entry); } },
+                                  trailing: _selecting ? null : Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       if (!entry.isMp4)
