@@ -91,6 +91,7 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
         directory: 'SeleneDownloads',
         transferHints: {TransferHint.largeFile},
         retries: 3,
+        allowPause: true,
       );
       await _transfers.start(task);
       _urlController.clear();
@@ -303,6 +304,19 @@ class _BackgroundDownloadScreenState extends State<BackgroundDownloadScreen> {
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                         ),
+                        if (isRunning || isPaused)
+                          IconButton(
+                            tooltip: isPaused ? '继续下载' : '暂停下载',
+                            icon: Icon(isPaused ? Icons.play_arrow : Icons.pause),
+                            onPressed: () async {
+                              try {
+                                if (isPaused) { await transfer.resume(); }
+                                else { await transfer.pause(); }
+                              } catch (error) {
+                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('操作失败：$error')));
+                              }
+                            },
+                          ),
                         PopupMenuButton<String>(
                           tooltip: '任务操作',
                           onSelected: (value) async {
