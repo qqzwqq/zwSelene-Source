@@ -29,9 +29,10 @@ void main() async {
   await registerDashLogicalTaskHandler();
   await FileDownloader().start(autoCleanDatabase: true);
   FileDownloader().configureNotification(
-    running: const TaskNotification('Selene 正在下载', '{filename}'),
+    running: const TaskNotification('Selene 正在下载 · {progress}', '{filename} · {networkSpeed}'),
     complete: const TaskNotification('Selene 下载完成', '{filename}'),
     error: const TaskNotification('Selene 下载失败', '{filename}'),
+    paused: const TaskNotification('Selene 下载已暂停', '{filename}'),
     progressBar: true,
   );
 
@@ -56,6 +57,18 @@ void main() async {
   cacheService.startPeriodicCleanup();
 
   runApp(const SeleneApp());
+  if (Platform.isAndroid || Platform.isIOS) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        final permissions = FileDownloader().permissions;
+        if (await permissions.status(PermissionType.notifications) != PermissionStatus.granted) {
+          await permissions.request(PermissionType.notifications);
+        }
+      } catch (error) {
+        debugPrint('下载通知权限: $error');
+      }
+    });
+  }
 
   // 初始化 Windows 窗口配置
   if (Platform.isWindows) {
