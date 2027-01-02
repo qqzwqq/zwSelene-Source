@@ -269,6 +269,28 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
+  static final List<String> _adResumeDiagnostics = <String>[];
+
+  void _recordAdResumeDiagnostic(String message) {
+    debugPrint(message);
+    _adResumeDiagnostics.add('${DateTime.now().toIso8601String()} $message');
+    if (_adResumeDiagnostics.length > 200) {
+      _adResumeDiagnostics.removeAt(0);
+    }
+  }
+
+  Future<void> _copyAdResumeDiagnostics() async {
+    await Clipboard.setData(ClipboardData(
+      text: _adResumeDiagnostics.isEmpty
+          ? 'SELENE_AD_RESUME_DIAG: no events recorded'
+          : _adResumeDiagnostics.join('\n'),
+    ));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('诊断日志已复制')),
+    );
+  }
+
   void _setupPlayerListeners() {
     if (_player == null) {
       return;
@@ -287,7 +309,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       final rewind = previousPosition - position;
       if (Platform.isAndroid && rewind >= const Duration(seconds: 5)) {
         final player = _player;
-        debugPrint(
+        _recordAdResumeDiagnostic(
           'SELENE_AD_RESUME_DIAG position_rewind '
           'previousMs=${previousPosition.inMilliseconds} '
           'currentMs=${position.inMilliseconds} '
@@ -433,8 +455,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _lastObservedPosition = _startupPositionBaseline;
     _progressWatchdogTimer?.cancel();
     if (Platform.isAndroid) {
-      debugPrint(
-        'SELENE_AD_RESUME_DIAG source_open '
+      _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG source_open '
         'generation=$generation '
         'startAtMs=${startAt?.inMilliseconds ?? -1} '
         'previousPositionMs=${_player?.state.position.inMilliseconds ?? -1} '
@@ -1081,7 +1103,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Widget build(BuildContext context) {
     return Container(
       color: Colors.black,
-      child: _isInitialized && _videoController != null
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _isInitialized && _videoController != null
           ? Video(
               controller: _videoController!,
               fit: _videoFit,
@@ -1147,6 +1172,22 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                 color: Colors.white,
               ),
             ),
+          if (Platform.isAndroid && !_isPipMode)
+            Positioned(
+              right: 12,
+              top: 56,
+              child: Material(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+                child: TextButton(
+                  onPressed: _copyAdResumeDiagnostics,
+                  child: const Text('复制诊断日志',
+                      style: TextStyle(color: Colors.white)),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
