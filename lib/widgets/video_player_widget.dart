@@ -170,6 +170,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Duration _startupPositionBaseline = Duration.zero;
   Duration _lastObservedPosition = Duration.zero;
   Timer? _progressWatchdogTimer;
+  Timer? _rewindRecoveryTimer;
   int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
   // 首播必须等时间轴真正前进后，才启用播放中断流检测。
@@ -206,12 +207,26 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
+  VideoController _createVideoController(Player player) {
+    return VideoController(
+      player,
+      configuration: Platform.isAndroid
+          ? const VideoControllerConfiguration(
+              // Keep Android's Surface attached across HLS video-parameter
+              // changes (including ad discontinuities). This is the
+              // media_kit-recommended workaround for Android HLS jumps.
+              androidAttachSurfaceAfterVideoParameters: false,
+            )
+          : const VideoControllerConfiguration(),
+    );
+  }
+
   Future<void> _initializePlayer() async {
     if (_playerDisposed) return;
     _loadVideoFitPreference();
     if (!mounted || _playerDisposed) return;
     _player = Player();
-    _videoController = VideoController(_player!);
+    _videoController = _createVideoController(_player!);
     _setupPlayerListeners();
     if (_currentUrl != null) await _openCurrentMedia();
     if (!mounted || _playerDisposed) return;
@@ -269,6 +284,28 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
+  static final List<String> _adResumeDiagnostics = <String>[];
+
+  void _recordAdResumeDiagnostic(String message) {
+    debugPrint(message);
+    _adResumeDiagnostics.add('${DateTime.now().toIso8601String()} $message');
+    if (_adResumeDiagnostics.length > 200) {
+      _adResumeDiagnostics.removeAt(0);
+    }
+  }
+
+  Future<void> _copyAdResumeDiagnostics() async {
+    await Clipboard.setData(ClipboardData(
+      text: _adResumeDiagnostics.isEmpty
+          ? 'SELENE_AD_RESUME_DIAG: no events recorded'
+          : _adResumeDiagnostics.join('\n'),
+    ));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('诊断日志已复制')),
+    );
+  }
+
   void _setupPlayerListeners() {
     if (_player == null) {
       return;
@@ -280,6 +317,46 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _errorSubscription?.cancel();
 
     _positionSubscription = _player!.stream.position.listen((position) {
+      // Android 广告插播后若时间轴意外回退，记录前后位置和播放器状态，
+      // 以便区分 HLS 时间轴重置与应用层重新 open。此处只采集诊断信息，
+      // 不自动 seek，避免把正常广告片段误当成故障而跳过广告。
+      final previousPosition = _lastObservedPosition;
+      final rewind = previousPosition - position;
+      final player = _player;
+      if (Platform.isAndroid && rewind >= const Duration(seconds: 5)) {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG position_rewind '
+          'previousMs=${previousPosition.inMilliseconds} '
+          'currentMs=${position.inMilliseconds} '
+          'rewindMs=${rewind.inMilliseconds} '
+          'durationMs=${player?.state.duration.inMilliseconds ?? -1} '
+          'playing=${player?.state.playing ?? false} '
+          'loading=$_isLoadingVideo generation=$_dataSourceGeneration',
+        );
+        // 仅对已稳定播放后突然归零的情况做一次短延迟恢复。
+        // 如果位置继续增长（例如广告片段/合法时间轴切换），不 seek，避免跳过广告。
+        if (previousPosition >= const Duration(seconds: 30) &&
+            position <= const Duration(seconds: 2) &&
+            _hasPlaybackStarted &&
+            !_isLoadingVideo &&
+            !_userPausedPlayback &&
+            player?.state.playing == true) {
+          // Do not issue an automatic seek here. On affected Android streams,
+          // the native timeline may be discontinuous; seeking back to the old
+          // position can fight the decoder and create a visible seek loop.
+          _rewindRecoveryTimer?.cancel();
+          _recordAdResumeDiagnostic(
+            'SELENE_AD_RESUME_DIAG recovery_disabled '
+            'resumeMs=${previousPosition.inMilliseconds} '
+            'generation=$_dataSourceGeneration',
+          );
+        }
+      }
+
+      if (position > const Duration(seconds: 2)) {
+        _rewindRecoveryTimer?.cancel();
+      }
+
       // 即使 UI 进度回调做节流，也要持续监测底层播放位置是否前进。
       if (position > _lastObservedPosition ||
           position + const Duration(seconds: 2) < _lastObservedPosition) {
@@ -408,12 +485,23 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
     _userPausedPlayback = false;
     _hasPlaybackStarted = false;
     _startupWatchdogStartedAt = null;
     _startupPositionBaseline = startAt ?? Duration.zero;
     _lastObservedPosition = _startupPositionBaseline;
     _progressWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
+    if (Platform.isAndroid) {
+      _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG source_open '
+        'generation=$generation '
+        'startAtMs=${startAt?.inMilliseconds ?? -1} '
+        'previousPositionMs=${_player?.state.position.inMilliseconds ?? -1} '
+        'playing=${_player?.state.playing ?? false}',
+      );
+    }
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
@@ -428,7 +516,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (_player == null) {
         // 上一次 open 超时后若实例重建失败，在这里补建并继续打开当前备用源。
         _player = Player();
-        _videoController = VideoController(_player!);
+        _videoController = _createVideoController(_player!);
         _setupPlayerListeners();
         if (mounted) {
           setState(() => _isInitialized = true);
@@ -498,6 +586,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
     _progressWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
@@ -522,7 +611,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     try {
       _player = Player();
-      _videoController = VideoController(_player!);
+      _videoController = _createVideoController(_player!);
       _setupPlayerListeners();
       setState(() {
         _isInitialized = true;
@@ -605,6 +694,69 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     );
   }
 
+  void _scheduleAndroidRewindRecovery(
+    Duration resumePosition,
+    Duration expectedDuration,
+    int generation,
+  ) {
+    _rewindRecoveryTimer?.cancel();
+    _recordAdResumeDiagnostic(
+      'SELENE_AD_RESUME_DIAG recovery_scheduled '
+      'resumeMs=${resumePosition.inMilliseconds} generation=$generation',
+    );
+    _rewindRecoveryTimer = Timer(const Duration(milliseconds: 1800), () async {
+      final player = _player;
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _isLoadingVideo ||
+          !_hasPlaybackStarted ||
+          player == null ||
+          !player.state.playing) {
+        return;
+      }
+
+      final currentPosition = player.state.position;
+      final currentDuration = player.state.duration;
+      final durationDelta =
+          (currentDuration - expectedDuration).abs();
+      // 若时间轴已继续向前，视为有效片段（可能是广告），不干预。
+      // 仅在位置仍停留在开头附近且总时长未变化时恢复。
+      if (currentPosition > const Duration(seconds: 2) ||
+          expectedDuration <= Duration.zero ||
+          durationDelta > const Duration(seconds: 3)) {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_skipped '
+          'positionMs=${currentPosition.inMilliseconds} '
+          'durationMs=${currentDuration.inMilliseconds} '
+          'generation=$generation',
+        );
+        return;
+      }
+
+      try {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_seek '
+          'fromMs=${currentPosition.inMilliseconds} '
+          'toMs=${resumePosition.inMilliseconds} generation=$generation',
+        );
+        await player.seek(resumePosition);
+        if (!mounted || generation != _dataSourceGeneration) return;
+        _lastObservedPosition = resumePosition;
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_complete '
+          'positionMs=${resumePosition.inMilliseconds} generation=$generation',
+        );
+      } catch (error) {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_failed '
+          'generation=$generation error=$error',
+        );
+      }
+    });
+  }
+
   /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
   /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
   void _scheduleProgressStallWatchdog(int generation) {
@@ -677,6 +829,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   }
 
   void _handleUserPause() {
+    _rewindRecoveryTimer?.cancel();
     _userPausedPlayback = true;
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
@@ -1054,7 +1207,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Widget build(BuildContext context) {
     return Container(
       color: Colors.black,
-      child: _isInitialized && _videoController != null
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _isInitialized && _videoController != null
           ? Video(
               controller: _videoController!,
               fit: _videoFit,
@@ -1120,6 +1276,22 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
                 color: Colors.white,
               ),
             ),
+          if (Platform.isAndroid && !_isPipMode)
+            Positioned(
+              right: 12,
+              top: 56,
+              child: Material(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+                child: TextButton(
+                  onPressed: _copyAdResumeDiagnostics,
+                  child: const Text('复制诊断日志',
+                      style: TextStyle(color: Colors.white)),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
