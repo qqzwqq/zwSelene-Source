@@ -1006,8 +1006,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       _autoSwitchAttemptedSources.add(_sourceKey(failedDetail));
     }
     final livePositionSeconds = currentPosition?.inSeconds ?? 0;
-    final resumeSeconds = _resumeStartAt?.inSeconds ??
-        (livePositionSeconds > 0 ? livePositionSeconds : (_lastSavePosition ?? 0));
+    // 已经实际播放出的进度优先于启动时的待恢复进度，避免换源时
+    // 把旧的 resumeAt 覆盖成较早位置；若播放器尚未推进，再回退到待恢复/已保存进度。
+    final resumeSeconds = livePositionSeconds > 0
+        ? livePositionSeconds
+        : (_resumeStartAt?.inSeconds ?? _lastSavePosition ?? 0);
 
     if (mounted) {
       setState(() {
@@ -1163,7 +1166,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       final tmpStartAt = _resumeStartAt;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && tmpStartAt != null && identical(_resumeStartAt, tmpStartAt)) {
-          seekToProgress(tmpStartAt);
+          final livePosition = currentPosition ?? Duration.zero;
+          // 如果播放器已自行从正确位置开始并继续播放，不再用延迟 seek
+          // 把进度拉回去；只有明显落后于目标位置时才补一次恢复。
+          if (livePosition + const Duration(seconds: 5) < tmpStartAt) {
+            seekToProgress(tmpStartAt);
+          }
         }
       });
     }
@@ -1436,9 +1444,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 保存当前播放进度；首播尚未产生 position 时沿用待恢复位置。
     final livePositionSeconds = currentPosition?.inSeconds ?? 0;
+    // 衔接规则：明确传入的恢复点 > 当前真实播放位置 > 尚未完成的启动恢复点 > 最近保存点。
+    // 当前播放器位置大于 0 时，不能再被陈旧的 _resumeStartAt 覆盖。
     final currentProgress = resumePosition?.inSeconds ??
-        _resumeStartAt?.inSeconds ??
-        (livePositionSeconds > 0 ? livePositionSeconds : (_lastSavePosition ?? 0));
+        (livePositionSeconds > 0
+            ? livePositionSeconds
+            : (_resumeStartAt?.inSeconds ?? _lastSavePosition ?? 0));
     final currentEpisode = currentEpisodeIndex;
 
     // 记录旧的源信息，用于删除播放记录
