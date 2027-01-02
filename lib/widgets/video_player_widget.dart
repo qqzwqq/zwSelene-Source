@@ -170,6 +170,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   Duration _startupPositionBaseline = Duration.zero;
   Duration _lastObservedPosition = Duration.zero;
   Timer? _progressWatchdogTimer;
+  Timer? _rewindRecoveryTimer;
   int _failureNotifiedGeneration = -1;
   bool _userPausedPlayback = false;
   // 首播必须等时间轴真正前进后，才启用播放中断流检测。
@@ -307,8 +308,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       // 不自动 seek，避免把正常广告片段误当成故障而跳过广告。
       final previousPosition = _lastObservedPosition;
       final rewind = previousPosition - position;
+      final player = _player;
       if (Platform.isAndroid && rewind >= const Duration(seconds: 5)) {
-        final player = _player;
         _recordAdResumeDiagnostic(
           'SELENE_AD_RESUME_DIAG position_rewind '
           'previousMs=${previousPosition.inMilliseconds} '
@@ -318,6 +319,24 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
           'playing=${player?.state.playing ?? false} '
           'loading=$_isLoadingVideo generation=$_dataSourceGeneration',
         );
+        // 仅对已稳定播放后突然归零的情况做一次短延迟恢复。
+        // 如果位置继续增长（例如广告片段/合法时间轴切换），不 seek，避免跳过广告。
+        if (previousPosition >= const Duration(seconds: 30) &&
+            position <= const Duration(seconds: 2) &&
+            _hasPlaybackStarted &&
+            !_isLoadingVideo &&
+            !_userPausedPlayback &&
+            player?.state.playing == true) {
+          _scheduleAndroidRewindRecovery(
+            previousPosition,
+            player!.state.duration,
+            _dataSourceGeneration,
+          );
+        }
+      }
+
+      if (position > const Duration(seconds: 2)) {
+        _rewindRecoveryTimer?.cancel();
       }
 
       // 即使 UI 进度回调做节流，也要持续监测底层播放位置是否前进。
@@ -448,12 +467,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _autoPlayRecoveryTimer?.cancel();
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
     _userPausedPlayback = false;
     _hasPlaybackStarted = false;
     _startupWatchdogStartedAt = null;
     _startupPositionBaseline = startAt ?? Duration.zero;
     _lastObservedPosition = _startupPositionBaseline;
     _progressWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
     if (Platform.isAndroid) {
       _recordAdResumeDiagnostic(
           'SELENE_AD_RESUME_DIAG source_open '
@@ -547,6 +568,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
     _progressWatchdogTimer?.cancel();
+    _rewindRecoveryTimer?.cancel();
     _positionSubscription?.cancel();
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
@@ -654,6 +676,69 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     );
   }
 
+  void _scheduleAndroidRewindRecovery(
+    Duration resumePosition,
+    Duration expectedDuration,
+    int generation,
+  ) {
+    _rewindRecoveryTimer?.cancel();
+    _recordAdResumeDiagnostic(
+      'SELENE_AD_RESUME_DIAG recovery_scheduled '
+      'resumeMs=${resumePosition.inMilliseconds} generation=$generation',
+    );
+    _rewindRecoveryTimer = Timer(const Duration(milliseconds: 1800), () async {
+      final player = _player;
+      if (!mounted ||
+          _playerDisposed ||
+          generation != _dataSourceGeneration ||
+          _userPausedPlayback ||
+          _isLoadingVideo ||
+          !_hasPlaybackStarted ||
+          player == null ||
+          !player.state.playing) {
+        return;
+      }
+
+      final currentPosition = player.state.position;
+      final currentDuration = player.state.duration;
+      final durationDelta =
+          (currentDuration - expectedDuration).abs();
+      // 若时间轴已继续向前，视为有效片段（可能是广告），不干预。
+      // 仅在位置仍停留在开头附近且总时长未变化时恢复。
+      if (currentPosition > const Duration(seconds: 2) ||
+          expectedDuration <= Duration.zero ||
+          durationDelta > const Duration(seconds: 3)) {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_skipped '
+          'positionMs=${currentPosition.inMilliseconds} '
+          'durationMs=${currentDuration.inMilliseconds} '
+          'generation=$generation',
+        );
+        return;
+      }
+
+      try {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_seek '
+          'fromMs=${currentPosition.inMilliseconds} '
+          'toMs=${resumePosition.inMilliseconds} generation=$generation',
+        );
+        await player.seek(resumePosition);
+        if (!mounted || generation != _dataSourceGeneration) return;
+        _lastObservedPosition = resumePosition;
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_complete '
+          'positionMs=${resumePosition.inMilliseconds} generation=$generation',
+        );
+      } catch (error) {
+        _recordAdResumeDiagnostic(
+          'SELENE_AD_RESUME_DIAG recovery_failed '
+          'generation=$generation error=$error',
+        );
+      }
+    });
+  }
+
   /// 播放状态仍显示 playing、但时间轴长时间不前进时，也要判定为卡流。
   /// 每次收到新的 position 都会刷新这个 watchdog；直播不使用该规则。
   void _scheduleProgressStallWatchdog(int generation) {
@@ -726,6 +811,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
   }
 
   void _handleUserPause() {
+    _rewindRecoveryTimer?.cancel();
     _userPausedPlayback = true;
     _startupWatchdogTimer?.cancel();
     _stallWatchdogTimer?.cancel();
