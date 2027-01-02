@@ -280,6 +280,24 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _errorSubscription?.cancel();
 
     _positionSubscription = _player!.stream.position.listen((position) {
+      // Android 广告插播后若时间轴意外回退，记录前后位置和播放器状态，
+      // 以便区分 HLS 时间轴重置与应用层重新 open。此处只采集诊断信息，
+      // 不自动 seek，避免把正常广告片段误当成故障而跳过广告。
+      final previousPosition = _lastObservedPosition;
+      final rewind = previousPosition - position;
+      if (Platform.isAndroid && rewind >= const Duration(seconds: 5)) {
+        final player = _player;
+        debugPrint(
+          'SELENE_AD_RESUME_DIAG position_rewind '
+          'previousMs=${previousPosition.inMilliseconds} '
+          'currentMs=${position.inMilliseconds} '
+          'rewindMs=${rewind.inMilliseconds} '
+          'durationMs=${player?.state.duration.inMilliseconds ?? -1} '
+          'playing=${player?.state.playing ?? false} '
+          'loading=$_isLoadingVideo generation=$_dataSourceGeneration',
+        );
+      }
+
       // 即使 UI 进度回调做节流，也要持续监测底层播放位置是否前进。
       if (position > _lastObservedPosition ||
           position + const Duration(seconds: 2) < _lastObservedPosition) {
@@ -414,6 +432,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     _startupPositionBaseline = startAt ?? Duration.zero;
     _lastObservedPosition = _startupPositionBaseline;
     _progressWatchdogTimer?.cancel();
+    if (Platform.isAndroid) {
+      debugPrint(
+        'SELENE_AD_RESUME_DIAG source_open '
+        'generation=$generation '
+        'startAtMs=${startAt?.inMilliseconds ?? -1} '
+        'previousPositionMs=${_player?.state.position.inMilliseconds ?? -1} '
+        'playing=${_player?.state.playing ?? false}',
+      );
+    }
     _currentUrl = url;
     if (headers != null) _currentHeaders = headers;
 
