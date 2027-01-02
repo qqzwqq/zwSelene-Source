@@ -327,10 +327,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
             !_isLoadingVideo &&
             !_userPausedPlayback &&
             player?.state.playing == true) {
-          _scheduleAndroidRewindRecovery(
-            previousPosition,
-            player!.state.duration,
-            _dataSourceGeneration,
+          // Do not issue an automatic seek here. On affected Android streams,
+          // the native timeline may be discontinuous; seeking back to the old
+          // position can fight the decoder and create a visible seek loop.
+          _rewindRecoveryTimer?.cancel();
+          _recordAdResumeDiagnostic(
+            'SELENE_AD_RESUME_DIAG recovery_disabled '
+            'resumeMs=${previousPosition.inMilliseconds} '
+            'generation=$_dataSourceGeneration',
           );
         }
       }
