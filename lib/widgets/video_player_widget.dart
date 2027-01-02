@@ -207,21 +207,26 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
     }
   }
 
+  VideoController _createVideoController(Player player) {
+    return VideoController(
+      player,
+      configuration: Platform.isAndroid
+          ? const VideoControllerConfiguration(
+              // Keep Android's Surface attached across HLS video-parameter
+              // changes (including ad discontinuities). This is the
+              // media_kit-recommended workaround for Android HLS jumps.
+              androidAttachSurfaceAfterVideoParameters: false,
+            )
+          : const VideoControllerConfiguration(),
+    );
+  }
+
   Future<void> _initializePlayer() async {
     if (_playerDisposed) return;
     _loadVideoFitPreference();
     if (!mounted || _playerDisposed) return;
     _player = Player();
-    _videoController = VideoController(
-        _player!,
-        configuration: Platform.isAndroid
-            ? const VideoControllerConfiguration(
-                // Avoid detaching/re-attaching Android's Surface at HLS
-                // video-parameter changes (e.g. ad discontinuities).
-                androidAttachSurfaceAfterVideoParameters: false,
-              )
-            : const VideoControllerConfiguration(),
-      );
+    _videoController = _createVideoController(_player!);
     _setupPlayerListeners();
     if (_currentUrl != null) await _openCurrentMedia();
     if (!mounted || _playerDisposed) return;
@@ -511,16 +516,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
       if (_player == null) {
         // 上一次 open 超时后若实例重建失败，在这里补建并继续打开当前备用源。
         _player = Player();
-        _videoController = VideoController(
-        _player!,
-        configuration: Platform.isAndroid
-            ? const VideoControllerConfiguration(
-                // Avoid detaching/re-attaching Android's Surface at HLS
-                // video-parameter changes (e.g. ad discontinuities).
-                androidAttachSurfaceAfterVideoParameters: false,
-              )
-            : const VideoControllerConfiguration(),
-      );
+        _videoController = _createVideoController(_player!);
         _setupPlayerListeners();
         if (mounted) {
           setState(() => _isInitialized = true);
@@ -615,16 +611,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget>
 
     try {
       _player = Player();
-      _videoController = VideoController(
-        _player!,
-        configuration: Platform.isAndroid
-            ? const VideoControllerConfiguration(
-                // Avoid detaching/re-attaching Android's Surface at HLS
-                // video-parameter changes (e.g. ad discontinuities).
-                androidAttachSurfaceAfterVideoParameters: false,
-              )
-            : const VideoControllerConfiguration(),
-      );
+      _videoController = _createVideoController(_player!);
       _setupPlayerListeners();
       setState(() {
         _isInitialized = true;
